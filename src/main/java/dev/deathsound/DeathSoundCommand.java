@@ -57,6 +57,12 @@ public final class DeathSoundCommand implements CommandExecutor, TabCompleter {
                 ? (cfg.resourcePackRequired() ? "已配置（强制）" : "已配置（可选）")
                 : "未配置（不下发）";
 
+        String replayLabel = cfg.stopOnRespawn()
+                ? "关闭(stop-on-respawn)"
+                : (cfg.victimReplayOnRespawn()
+                        ? "开启(延迟" + cfg.victimReplayDelayTicks() + "t/时长" + cfg.victimSoundDurationSeconds() + "s)"
+                        : "关闭");
+
         sender.sendMessage(Component.text(
                 "DeathSound 配置已重新加载："
                         + " 启用=" + (cfg.enabled() ? "是" : "否")
@@ -66,6 +72,7 @@ public final class DeathSoundCommand implements CommandExecutor, TabCompleter {
                         + "，兜底=" + fallbackLabel
                         + "，半径=" + cfg.radius()
                         + "，冷却=" + cfg.cooldownSeconds() + "s"
+                        + "，复活重播=" + replayLabel
                         + "，规则数=" + cfg.rules().size()
                         + "，资源包=" + rpLabel,
                 NamedTextColor.GREEN

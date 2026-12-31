@@ -57,7 +57,19 @@ attenuation:
 cooldown-seconds: 10.0
 
 # 玩家复活时是否停止正在播放的死亡音效（默认 false 不停播，播完为止；设为 true 复活即停播）
+# 注意：设为 true 时优先执行停播，不会触发下方的复活重播
 stop-on-respawn: false
+
+# 死者复活后是否重播完整死亡音效（默认 true；仅在 stop-on-respawn 为 false 时生效）
+# Minecraft 客户端点击复活时会中断当前播放中的音效，开启后会在复活稍作延迟时对死者非定位重播同一音效完整版
+victim-replay-on-respawn: true
+
+# 死者复活后延迟多少 tick 再判断是否重播（默认 5 tick，约 0.25 秒，避免刚复活切场景时立即被客户端停音）
+victim-replay-delay-ticks: 5
+
+# 死亡音效参考时长（单位：秒，默认 14.0 秒，约匹配默认音效 13.68 秒）
+# 复活时距死亡未超过此时长才会重播；若已超过此时长说明死者在死亡界面已听完，不再重播以防重复
+victim-sound-duration-seconds: 14.0
 
 # 配套资源包自动下发设置（玩家进服时下发）
 resource-pack:

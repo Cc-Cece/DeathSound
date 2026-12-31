@@ -35,3 +35,9 @@
 - `/ds test` 试播：同步改为非定位 `Sound.Emitter.self()` 播放，模拟死者完整播放效果。
 - `stop-on-respawn`：`activeSounds` 记录与复活时 `stopSound(key/category)` 逻辑保持不变，开启复活停播时仍可停掉死者的非定位声音。
 - 纯逻辑测试与版本：抽离 `PlaybackMode` 纯逻辑判定（死者=非定位、周围=定位衰减、test=非定位）与自定义音效键解析并在 `DeathSoundLogicTest` 补充断言覆盖；版本升至 `1.1.1`，同步更新 README 与 config.yml 注释。
+
+## 追加（1.1.2 复活重播修复）
+- 实测：1.1.1 已加载（15:33 plugman reload，日志 v1.1.1），stop-on-respawn=false，死者仍只听约1秒。原因：Minecraft 客户端点复活时停掉正在播放的声音，非定位 Emitter.self 也一样；旁观者不复活故能听完。
+- 修法：死亡时照常给死者非定位播放（死亡界面能听）；记录死者待重播信息（音效键、音量、死亡时间）。PlayerRespawnEvent 后延迟 victim-replay-delay-ticks（默认5 tick）判断：stop-on-respawn=true 时按原逻辑停播不重播；否则若 victim-replay-on-respawn=true（默认）且距死亡未超过 victim-sound-duration-seconds（默认14秒，约默认音效13.68秒），对死者非定位重播同一音效完整版；超过时长说明死亡界面已听完，不重播防重复。玩家退出清理待重播。重播时玩家须在线。
+- 配置新增 victim-replay-on-respawn / victim-replay-delay-ticks / victim-sound-duration-seconds，中文注释，config 解析与纯逻辑判定（是否重播）可测，单元测试覆盖：快速复活重播、慢复活不重播、stop-on-respawn 优先、开关关闭不重播。
+- 版本升 1.1.2，README 同步。

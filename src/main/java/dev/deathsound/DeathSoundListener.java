@@ -32,33 +32,38 @@ import java.util.function.Supplier;
 import java.util.random.RandomGenerator;
 
 /**
- * Handles death playback, resource pack distribution/status tracking, and optional stop-on-respawn.
+ * Handles death playback, resource pack distribution/status tracking,
+ * optional stop-on-respawn, and victim post-respawn full replay.
  */
 public final class DeathSoundListener implements Listener {
 
     private final DeathSoundPlugin plugin;
     private final CooldownTracker cooldownTracker;
     private final ResourcePackTracker resourcePackTracker;
+    private final VictimReplayTracker victimReplayTracker;
     private final Supplier<RandomGenerator> randomSupplier;
     private final Map<UUID, ActiveSound> activeSounds = new ConcurrentHashMap<>();
 
     public DeathSoundListener(
             DeathSoundPlugin plugin,
             CooldownTracker cooldownTracker,
-            ResourcePackTracker resourcePackTracker
+            ResourcePackTracker resourcePackTracker,
+            VictimReplayTracker victimReplayTracker
     ) {
-        this(plugin, cooldownTracker, resourcePackTracker, ThreadLocalRandom::current);
+        this(plugin, cooldownTracker, resourcePackTracker, victimReplayTracker, ThreadLocalRandom::current);
     }
 
     DeathSoundListener(
             DeathSoundPlugin plugin,
             CooldownTracker cooldownTracker,
             ResourcePackTracker resourcePackTracker,
+            VictimReplayTracker victimReplayTracker,
             Supplier<RandomGenerator> randomSupplier
     ) {
         this.plugin = plugin;
         this.cooldownTracker = cooldownTracker;
         this.resourcePackTracker = resourcePackTracker;
+        this.victimReplayTracker = Objects.requireNonNull(victimReplayTracker, "victimReplayTracker");
         this.randomSupplier = Objects.requireNonNull(randomSupplier, "randomSupplier");
     }
 
@@ -101,6 +106,7 @@ public final class DeathSoundListener implements Listener {
         UUID uuid = event.getPlayer().getUniqueId();
         resourcePackTracker.remove(uuid);
         activeSounds.remove(uuid);
+        victimReplayTracker.remove(uuid);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -131,6 +137,7 @@ public final class DeathSoundListener implements Listener {
                 config.cooldownMs()
         );
         if (selectedSound.isEmpty()) {
+            victimReplayTracker.remove(victim.getUniqueId());
             return;
         }
         String matchedSoundKey = selectedSound.get();
@@ -140,7 +147,8 @@ public final class DeathSoundListener implements Listener {
         UUID victimId = victim.getUniqueId();
 
         // Always play to the victim at distance 0 (base volume) using non-positional playback
-        // so death/respawn entity lifecycle does not interrupt the sound.
+        // so the victim hears it immediately on the death screen; record pending replay info in case
+        // the client cuts off active sounds upon clicking respawn.
         float victimVolume = AttenuationCalculator.calculateVolume(
                 0.0,
                 config.radius(),
@@ -149,13 +157,20 @@ public final class DeathSoundListener implements Listener {
                 config.attenuationEnabled()
         );
         if (victimVolume > 0.0f) {
-            playForListener(
+            PlayOutcome victimOutcome = playForListener(
                     victim,
                     config,
                     matchedSoundKey,
                     victimVolume,
                     PlaybackMode.forDeathListener(victimId, victimId)
             );
+            if (victimOutcome.mode() == PlayMode.CUSTOM || victimOutcome.mode() == PlayMode.FALLBACK) {
+                victimReplayTracker.record(victimId, matchedSoundKey, victimVolume, nowMs);
+            } else {
+                victimReplayTracker.remove(victimId);
+            }
+        } else {
+            victimReplayTracker.remove(victimId);
         }
 
         if (world == null || config.radius() <= 0.0) {
@@ -191,10 +206,58 @@ public final class DeathSoundListener implements Listener {
     public void onPlayerRespawn(PlayerRespawnEvent event) {
         DeathSoundConfig config = plugin.pluginConfig();
         Player player = event.getPlayer();
-        ActiveSound active = activeSounds.remove(player.getUniqueId());
-        if (!config.stopOnRespawn() || active == null) {
+        UUID playerId = player.getUniqueId();
+        ActiveSound active = activeSounds.remove(playerId);
+
+        if (config.stopOnRespawn()) {
+            victimReplayTracker.remove(playerId);
+            if (active != null) {
+                stopActiveSound(player, active);
+            }
             return;
         }
+
+        VictimReplayTracker.PendingReplay pending = victimReplayTracker.peek(playerId);
+        if (pending == null) {
+            return;
+        }
+        if (!config.victimReplayOnRespawn()) {
+            victimReplayTracker.remove(playerId);
+            return;
+        }
+
+        long delayTicks = config.victimReplayDelayTicks();
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+            if (!victimReplayTracker.consumeIfMatches(playerId, pending)) {
+                return;
+            }
+            if (!player.isOnline() || player.isDead()) {
+                return;
+            }
+            DeathSoundConfig latestConfig = plugin.pluginConfig();
+            if (!VictimReplayTracker.shouldReplay(
+                    latestConfig.stopOnRespawn(),
+                    latestConfig.victimReplayOnRespawn(),
+                    pending.deathTimeMs(),
+                    System.currentTimeMillis(),
+                    latestConfig.victimSoundDurationMs()
+            )) {
+                return;
+            }
+            if (pending.volume() <= 0.0f) {
+                return;
+            }
+            playForListener(
+                    player,
+                    latestConfig,
+                    pending.soundKey(),
+                    pending.volume(),
+                    PlaybackMode.forDeathListener(playerId, playerId)
+            );
+        }, delayTicks);
+    }
+
+    private static void stopActiveSound(Player player, ActiveSound active) {
         if (active.customSoundKey() != null) {
             player.stopSound(active.customSoundKey(), active.category());
         } else if (active.vanillaSound() != null) {
@@ -217,6 +280,7 @@ public final class DeathSoundListener implements Listener {
 
     public void clearRuntimeState() {
         activeSounds.clear();
+        victimReplayTracker.clear();
         resourcePackTracker.clear();
         cooldownTracker.clearAll();
     }

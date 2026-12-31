@@ -39,6 +39,8 @@ public final class DeathSoundLogicTest {
         testCooldownWithChanceOrdering();
         testConfigLoadingChanceAndPool();
         testPlaybackModeRoutingAndKeyParsing();
+        testVictimReplayPolicyAndTracker();
+        testConfigLoadingVictimReplay();
         System.out.println("All DeathSound logic tests passed!");
     }
 
@@ -632,6 +634,151 @@ public final class DeathSoundLogicTest {
                 : "Multi-colon sound key must fail gracefully";
         assert invalidCapture.warnings.size() == 2
                 : "Expected 2 warnings for 2 malformed keys, got " + invalidCapture.warnings.size();
+    }
+
+    private static void testVictimReplayPolicyAndTracker() {
+        long deathTimeMs = 10_000L;
+        long durationMs = 14_000L;
+
+        // 1. Fast respawn -> replay
+        assert VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + 1_250L, durationMs)
+                : "Fast respawn within duration must replay";
+        assert VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + durationMs, durationMs)
+                : "Respawn at exact duration boundary must replay";
+
+        // 2. Slow respawn -> do not replay (already finished on death screen)
+        assert !VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + durationMs + 1L, durationMs)
+                : "Respawn 1ms beyond duration must not replay";
+        assert !VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + 30_000L, durationMs)
+                : "Slow respawn well beyond duration must not replay";
+
+        // 3. stop-on-respawn priority -> must NOT replay even on fast respawn with replay enabled
+        assert !VictimReplayTracker.shouldReplay(true, true, deathTimeMs, deathTimeMs + 250L, durationMs)
+                : "stop-on-respawn=true must take priority and disable replay";
+        assert !VictimReplayTracker.shouldReplay(true, false, deathTimeMs, deathTimeMs + 250L, durationMs)
+                : "stop-on-respawn=true with replay disabled must not replay";
+
+        // 4. victim-replay-on-respawn disabled -> must NOT replay even on fast respawn
+        assert !VictimReplayTracker.shouldReplay(false, false, deathTimeMs, deathTimeMs + 250L, durationMs)
+                : "victim-replay-on-respawn=false must not replay";
+
+        // 5. Edge cases: zero/negative duration disables replay; negative clock skew clamps elapsed to 0
+        assert !VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + 100L, 0L)
+                : "Zero sound duration must not replay";
+        assert !VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + 100L, -1_000L)
+                : "Negative sound duration must not replay";
+        assert VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs - 500L, durationMs)
+                : "Clock skew (now < deathTime) should clamp elapsed to 0 and replay";
+
+        // 6. VictimReplayTracker state lifecycle
+        VictimReplayTracker tracker = new VictimReplayTracker();
+        UUID alice = UUID.randomUUID();
+        UUID bob = UUID.randomUUID();
+
+        assert tracker.peek(alice) == null : "No pending replay initially";
+        VictimReplayTracker.PendingReplay first = tracker.record(alice, "deathsound:death.default", 1.0f, deathTimeMs);
+        assert tracker.pendingCount() == 1 : "Expected 1 tracked pending replay";
+        assertEquals("deathsound:death.default", tracker.peek(alice).soundKey(), "Recorded sound key");
+        assertApprox(1.0f, tracker.peek(alice).volume(), "Recorded volume");
+        assert tracker.peek(alice).deathTimeMs() == deathTimeMs : "Recorded death timestamp";
+
+        // Overwriting with a newer death invalidates the older pending entry
+        VictimReplayTracker.PendingReplay second = tracker.record(alice, "deathsound:death.fall", 0.8f, deathTimeMs + 5_000L);
+        assert !tracker.consumeIfMatches(alice, first) : "Stale pending entry must not consume newer entry";
+        assert tracker.peek(alice).equals(second) : "Newer pending entry must remain intact";
+        assert tracker.consumeIfMatches(alice, second) : "Matching pending entry must consume once";
+        assert !tracker.consumeIfMatches(alice, second) : "Second consume must fail";
+        assert tracker.peek(alice) == null : "Consumed entry must be removed";
+
+        // Player quit clears pending replay
+        VictimReplayTracker.PendingReplay bobPending = tracker.record(bob, "deathsound:death.default", 1.0f, deathTimeMs);
+        tracker.remove(bob);
+        assert !tracker.consumeIfMatches(bob, bobPending) : "Removed player entry must not be consumable";
+        assert tracker.pendingCount() == 0 : "Tracker should be empty after removal";
+
+        // clear() wipes all pending replays
+        tracker.record(alice, "deathsound:death.default", 1.0f, deathTimeMs);
+        tracker.record(bob, "deathsound:death.default", 1.0f, deathTimeMs);
+        tracker.clear();
+        assert tracker.pendingCount() == 0 : "Tracker should be empty after clear";
+    }
+
+    private static void testConfigLoadingVictimReplay() {
+        // 1. Bundled config.yml defaults
+        YamlConfiguration bundled = loadBundledConfig();
+        bundled.set("fallback-sound", "");
+        WarningCapture bundledCapture = new WarningCapture();
+        DeathSoundConfig bundledCfg = DeathSoundConfig.load(bundled, bundledCapture.logger);
+        assert !bundledCfg.stopOnRespawn() : "bundled stop-on-respawn default should be false";
+        assert bundledCfg.victimReplayOnRespawn() : "bundled victim-replay-on-respawn default should be true";
+        assert bundledCfg.victimReplayDelayTicks() == 5L : "bundled victim-replay-delay-ticks default should be 5";
+        assertDoubleApprox(14.0, bundledCfg.victimSoundDurationSeconds(), "bundled victim-sound-duration-seconds default");
+        assert bundledCfg.victimSoundDurationMs() == 14_000L : "bundled victim-sound-duration-ms default should be 14000";
+        assert bundledCapture.warnings.isEmpty() : "bundled config should emit no warnings: " + bundledCapture.warnings;
+
+        // 2. Omitted fields fall back to defaults without warnings
+        YamlConfiguration minimal = new YamlConfiguration();
+        minimal.set("fallback-sound", "");
+        WarningCapture minimalCapture = new WarningCapture();
+        DeathSoundConfig minimalCfg = DeathSoundConfig.load(minimal, minimalCapture.logger);
+        assert minimalCfg.victimReplayOnRespawn() : "omitted victim-replay-on-respawn defaults to true";
+        assert minimalCfg.victimReplayDelayTicks() == 5L : "omitted victim-replay-delay-ticks defaults to 5";
+        assertDoubleApprox(14.0, minimalCfg.victimSoundDurationSeconds(), "omitted victim-sound-duration-seconds defaults to 14.0");
+        assert minimalCfg.victimSoundDurationMs() == 14_000L : "omitted victim-sound-duration-ms defaults to 14000";
+        assert minimalCapture.warnings.isEmpty() : "omitted replay fields should emit no warnings: " + minimalCapture.warnings;
+
+        // 3. Explicit custom values (including zero boundary values)
+        YamlConfiguration customYaml = loadYaml("""
+                fallback-sound: ""
+                stop-on-respawn: true
+                victim-replay-on-respawn: false
+                victim-replay-delay-ticks: 12
+                victim-sound-duration-seconds: 22.5
+                """);
+        WarningCapture customCapture = new WarningCapture();
+        DeathSoundConfig customCfg = DeathSoundConfig.load(customYaml, customCapture.logger);
+        assert customCfg.stopOnRespawn() : "custom stop-on-respawn=true";
+        assert !customCfg.victimReplayOnRespawn() : "custom victim-replay-on-respawn=false";
+        assert customCfg.victimReplayDelayTicks() == 12L : "custom victim-replay-delay-ticks=12";
+        assertDoubleApprox(22.5, customCfg.victimSoundDurationSeconds(), "custom victim-sound-duration-seconds=22.5");
+        assert customCfg.victimSoundDurationMs() == 22_500L : "custom victim-sound-duration-ms=22500";
+        assert customCapture.warnings.isEmpty() : "valid custom replay config should emit no warnings: " + customCapture.warnings;
+
+        YamlConfiguration zeroYaml = loadYaml("""
+                fallback-sound: ""
+                victim-replay-delay-ticks: 0
+                victim-sound-duration-seconds: 0.0
+                """);
+        WarningCapture zeroCapture = new WarningCapture();
+        DeathSoundConfig zeroCfg = DeathSoundConfig.load(zeroYaml, zeroCapture.logger);
+        assert zeroCfg.victimReplayDelayTicks() == 0L : "zero delay ticks allowed";
+        assertDoubleApprox(0.0, zeroCfg.victimSoundDurationSeconds(), "zero duration seconds allowed");
+        assert zeroCfg.victimSoundDurationMs() == 0L : "zero duration ms";
+        assert zeroCapture.warnings.isEmpty() : "zero replay values should emit no warnings: " + zeroCapture.warnings;
+
+        // 4. Negative and malformed values clamp/fallback with warnings
+        YamlConfiguration invalidNegYaml = loadYaml("""
+                fallback-sound: ""
+                victim-replay-delay-ticks: -3
+                victim-sound-duration-seconds: -5.5
+                """);
+        WarningCapture negCapture = new WarningCapture();
+        DeathSoundConfig negCfg = DeathSoundConfig.load(invalidNegYaml, negCapture.logger);
+        assert negCfg.victimReplayDelayTicks() == 0L : "negative delay ticks clamped to 0";
+        assertDoubleApprox(0.0, negCfg.victimSoundDurationSeconds(), "negative duration clamped to 0.0");
+        assert negCfg.victimSoundDurationMs() == 0L : "negative duration ms clamped to 0";
+        assert negCapture.warnings.size() == 2 : "expected 2 warnings for negative replay values, got " + negCapture.warnings.size();
+
+        YamlConfiguration malformedYaml = loadYaml("""
+                fallback-sound: ""
+                victim-replay-delay-ticks: "not-a-tick"
+                victim-sound-duration-seconds: "not-a-number"
+                """);
+        WarningCapture malformedCapture = new WarningCapture();
+        DeathSoundConfig malformedCfg = DeathSoundConfig.load(malformedYaml, malformedCapture.logger);
+        assert malformedCfg.victimReplayDelayTicks() == 5L : "malformed delay ticks falls back to 5";
+        assertDoubleApprox(14.0, malformedCfg.victimSoundDurationSeconds(), "malformed duration falls back to 14.0");
+        assert malformedCapture.warnings.size() == 2 : "expected 2 warnings for malformed replay values, got " + malformedCapture.warnings.size();
     }
 
     private static YamlConfiguration loadBundledConfig() {
