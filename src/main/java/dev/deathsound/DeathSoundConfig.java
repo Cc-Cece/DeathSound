@@ -24,15 +24,14 @@ import java.util.logging.Logger;
 public final class DeathSoundConfig {
 
     public static final String DEFAULT_SOUND_KEY = "deathsound:death.default";
+    public static final String DEFAULT_VICTIM_SOUND_SUFFIX = ".victim";
     public static final String DEFAULT_FALLBACK_SOUND = "BLOCK_BELL_USE";
     public static final String DEFAULT_PROMPT = "本服务器启用了 DeathSound 死亡音效资源包，请接受以获得完整音效体验。";
     public static final double DEFAULT_CHANCE = 1.0;
-    public static final boolean DEFAULT_VICTIM_REPLAY_ON_RESPAWN = true;
-    public static final long DEFAULT_VICTIM_REPLAY_DELAY_TICKS = 5L;
-    public static final double DEFAULT_VICTIM_SOUND_DURATION_SECONDS = 14.0;
 
     private final boolean enabled;
     private final String defaultSound;
+    private final String victimSoundSuffix;
     private final double chance;
     private final List<SoundPoolEntry> pool;
     private final String fallbackSoundRaw;
@@ -47,10 +46,6 @@ public final class DeathSoundConfig {
     private final double cooldownSeconds;
     private final long cooldownMs;
     private final boolean stopOnRespawn;
-    private final boolean victimReplayOnRespawn;
-    private final long victimReplayDelayTicks;
-    private final double victimSoundDurationSeconds;
-    private final long victimSoundDurationMs;
     private final String resourcePackUrl;
     private final byte[] resourcePackSha1;
     private final UUID resourcePackUuid;
@@ -61,6 +56,7 @@ public final class DeathSoundConfig {
     private DeathSoundConfig(
             boolean enabled,
             String defaultSound,
+            String victimSoundSuffix,
             double chance,
             List<SoundPoolEntry> pool,
             String fallbackSoundRaw,
@@ -74,9 +70,6 @@ public final class DeathSoundConfig {
             float minVolume,
             double cooldownSeconds,
             boolean stopOnRespawn,
-            boolean victimReplayOnRespawn,
-            long victimReplayDelayTicks,
-            double victimSoundDurationSeconds,
             String resourcePackUrl,
             byte[] resourcePackSha1,
             UUID resourcePackUuid,
@@ -86,6 +79,7 @@ public final class DeathSoundConfig {
     ) {
         this.enabled = enabled;
         this.defaultSound = defaultSound;
+        this.victimSoundSuffix = victimSoundSuffix;
         this.chance = chance;
         this.pool = Collections.unmodifiableList(pool);
         this.fallbackSoundRaw = fallbackSoundRaw;
@@ -100,10 +94,6 @@ public final class DeathSoundConfig {
         this.cooldownSeconds = cooldownSeconds;
         this.cooldownMs = Math.max(0L, Math.round(cooldownSeconds * 1000.0));
         this.stopOnRespawn = stopOnRespawn;
-        this.victimReplayOnRespawn = victimReplayOnRespawn;
-        this.victimReplayDelayTicks = Math.max(0L, victimReplayDelayTicks);
-        this.victimSoundDurationSeconds = Math.max(0.0, victimSoundDurationSeconds);
-        this.victimSoundDurationMs = Math.max(0L, Math.round(this.victimSoundDurationSeconds * 1000.0));
         this.resourcePackUrl = resourcePackUrl;
         this.resourcePackSha1 = resourcePackSha1;
         this.resourcePackUuid = resourcePackUuid;
@@ -121,6 +111,9 @@ public final class DeathSoundConfig {
         } else {
             defaultSound = defaultSound.trim();
         }
+
+        String victimSoundSuffix = cfg.getString("victim-sound-suffix", DEFAULT_VICTIM_SOUND_SUFFIX);
+        victimSoundSuffix = victimSoundSuffix == null ? DEFAULT_VICTIM_SOUND_SUFFIX : victimSoundSuffix.trim();
 
         double chance = loadChance(cfg, logger);
         List<SoundPoolEntry> pool = loadPool(cfg, logger);
@@ -141,9 +134,6 @@ public final class DeathSoundConfig {
 
         double cooldownSeconds = Math.max(0.0, cfg.getDouble("cooldown-seconds", 10.0));
         boolean stopOnRespawn = cfg.getBoolean("stop-on-respawn", false);
-        boolean victimReplayOnRespawn = cfg.getBoolean("victim-replay-on-respawn", DEFAULT_VICTIM_REPLAY_ON_RESPAWN);
-        long victimReplayDelayTicks = loadVictimReplayDelayTicks(cfg, logger);
-        double victimSoundDurationSeconds = loadVictimSoundDurationSeconds(cfg, logger);
 
         String rpUrl = cfg.getString("resource-pack.url", "");
         rpUrl = rpUrl == null ? "" : rpUrl.trim();
@@ -168,6 +158,7 @@ public final class DeathSoundConfig {
         return new DeathSoundConfig(
                 enabled,
                 defaultSound,
+                victimSoundSuffix,
                 chance,
                 pool,
                 fallbackRaw,
@@ -181,9 +172,6 @@ public final class DeathSoundConfig {
                 minVolume,
                 cooldownSeconds,
                 stopOnRespawn,
-                victimReplayOnRespawn,
-                victimReplayDelayTicks,
-                victimSoundDurationSeconds,
                 rpUrl,
                 rpSha1,
                 rpUuid,
@@ -221,60 +209,6 @@ public final class DeathSoundConfig {
             logger.warning("chance 配置值 " + raw + " 超出 [0.0, 1.0] 范围，已钳制为 " + clamped + "。");
         }
         return clamped;
-    }
-
-    private static long loadVictimReplayDelayTicks(FileConfiguration cfg, Logger logger) {
-        if (!cfg.contains("victim-replay-delay-ticks")) {
-            return DEFAULT_VICTIM_REPLAY_DELAY_TICKS;
-        }
-        Object rawObj = cfg.get("victim-replay-delay-ticks");
-        if (rawObj == null) {
-            return DEFAULT_VICTIM_REPLAY_DELAY_TICKS;
-        }
-        long raw;
-        if (rawObj instanceof Number number) {
-            double asDouble = number.doubleValue();
-            if (!Double.isFinite(asDouble)) {
-                logger.warning("victim-replay-delay-ticks 配置 '" + rawObj
-                        + "' 无效，已回退为默认值 " + DEFAULT_VICTIM_REPLAY_DELAY_TICKS + "。");
-                return DEFAULT_VICTIM_REPLAY_DELAY_TICKS;
-            }
-            raw = number.longValue();
-        } else {
-            try {
-                raw = Long.parseLong(String.valueOf(rawObj).trim());
-            } catch (NumberFormatException ex) {
-                logger.warning("victim-replay-delay-ticks 配置 '" + rawObj
-                        + "' 不是有效整数，已回退为默认值 " + DEFAULT_VICTIM_REPLAY_DELAY_TICKS + "。");
-                return DEFAULT_VICTIM_REPLAY_DELAY_TICKS;
-            }
-        }
-        if (raw < 0L) {
-            logger.warning("victim-replay-delay-ticks 配置值 " + raw + " 小于 0，已钳制为 0。");
-            return 0L;
-        }
-        return raw;
-    }
-
-    private static double loadVictimSoundDurationSeconds(FileConfiguration cfg, Logger logger) {
-        if (!cfg.contains("victim-sound-duration-seconds")) {
-            return DEFAULT_VICTIM_SOUND_DURATION_SECONDS;
-        }
-        Object rawObj = cfg.get("victim-sound-duration-seconds");
-        if (rawObj == null) {
-            return DEFAULT_VICTIM_SOUND_DURATION_SECONDS;
-        }
-        Double parsed = parseDouble(rawObj);
-        if (parsed == null || !Double.isFinite(parsed)) {
-            logger.warning("victim-sound-duration-seconds 配置 '" + rawObj
-                    + "' 不是有效数字，已回退为默认值 " + DEFAULT_VICTIM_SOUND_DURATION_SECONDS + "。");
-            return DEFAULT_VICTIM_SOUND_DURATION_SECONDS;
-        }
-        if (parsed < 0.0) {
-            logger.warning("victim-sound-duration-seconds 配置值 " + parsed + " 小于 0，已钳制为 0.0。");
-            return 0.0;
-        }
-        return parsed;
     }
 
     private static List<SoundPoolEntry> loadPool(FileConfiguration cfg, Logger logger) {
@@ -461,6 +395,10 @@ public final class DeathSoundConfig {
         return defaultSound;
     }
 
+    public String victimSoundSuffix() {
+        return victimSoundSuffix;
+    }
+
     public double chance() {
         return chance;
     }
@@ -515,22 +453,6 @@ public final class DeathSoundConfig {
 
     public boolean stopOnRespawn() {
         return stopOnRespawn;
-    }
-
-    public boolean victimReplayOnRespawn() {
-        return victimReplayOnRespawn;
-    }
-
-    public long victimReplayDelayTicks() {
-        return victimReplayDelayTicks;
-    }
-
-    public double victimSoundDurationSeconds() {
-        return victimSoundDurationSeconds;
-    }
-
-    public long victimSoundDurationMs() {
-        return victimSoundDurationMs;
     }
 
     public String resourcePackUrl() {

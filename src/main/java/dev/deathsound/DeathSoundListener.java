@@ -1,6 +1,5 @@
 package dev.deathsound;
 
-import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
 import org.bukkit.Sound;
@@ -33,37 +32,33 @@ import java.util.random.RandomGenerator;
 
 /**
  * Handles death playback, resource pack distribution/status tracking,
- * optional stop-on-respawn, and victim post-respawn full replay.
+ * and optional stop-on-respawn.
  */
 public final class DeathSoundListener implements Listener {
 
     private final DeathSoundPlugin plugin;
     private final CooldownTracker cooldownTracker;
     private final ResourcePackTracker resourcePackTracker;
-    private final VictimReplayTracker victimReplayTracker;
     private final Supplier<RandomGenerator> randomSupplier;
     private final Map<UUID, ActiveSound> activeSounds = new ConcurrentHashMap<>();
 
     public DeathSoundListener(
             DeathSoundPlugin plugin,
             CooldownTracker cooldownTracker,
-            ResourcePackTracker resourcePackTracker,
-            VictimReplayTracker victimReplayTracker
+            ResourcePackTracker resourcePackTracker
     ) {
-        this(plugin, cooldownTracker, resourcePackTracker, victimReplayTracker, ThreadLocalRandom::current);
+        this(plugin, cooldownTracker, resourcePackTracker, ThreadLocalRandom::current);
     }
 
     DeathSoundListener(
             DeathSoundPlugin plugin,
             CooldownTracker cooldownTracker,
             ResourcePackTracker resourcePackTracker,
-            VictimReplayTracker victimReplayTracker,
             Supplier<RandomGenerator> randomSupplier
     ) {
         this.plugin = plugin;
         this.cooldownTracker = cooldownTracker;
         this.resourcePackTracker = resourcePackTracker;
-        this.victimReplayTracker = Objects.requireNonNull(victimReplayTracker, "victimReplayTracker");
         this.randomSupplier = Objects.requireNonNull(randomSupplier, "randomSupplier");
     }
 
@@ -106,7 +101,6 @@ public final class DeathSoundListener implements Listener {
         UUID uuid = event.getPlayer().getUniqueId();
         resourcePackTracker.remove(uuid);
         activeSounds.remove(uuid);
-        victimReplayTracker.remove(uuid);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -137,7 +131,6 @@ public final class DeathSoundListener implements Listener {
                 config.cooldownMs()
         );
         if (selectedSound.isEmpty()) {
-            victimReplayTracker.remove(victim.getUniqueId());
             return;
         }
         String matchedSoundKey = selectedSound.get();
@@ -146,9 +139,8 @@ public final class DeathSoundListener implements Listener {
         World world = deathLocation.getWorld();
         UUID victimId = victim.getUniqueId();
 
-        // Always play to the victim at distance 0 (base volume) using non-positional playback
-        // so the victim hears it immediately on the death screen; record pending replay info in case
-        // the client cuts off active sounds upon clicking respawn.
+        // Play to the victim at fixed death coordinates (ClientboundSoundPacket, not entity-bound)
+        // using the stereo victim sound key so it keeps playing across the death screen and respawn.
         float victimVolume = AttenuationCalculator.calculateVolume(
                 0.0,
                 config.radius(),
@@ -157,20 +149,14 @@ public final class DeathSoundListener implements Listener {
                 config.attenuationEnabled()
         );
         if (victimVolume > 0.0f) {
-            PlayOutcome victimOutcome = playForListener(
+            playForListener(
                     victim,
+                    deathLocation,
                     config,
                     matchedSoundKey,
                     victimVolume,
                     PlaybackMode.forDeathListener(victimId, victimId)
             );
-            if (victimOutcome.mode() == PlayMode.CUSTOM || victimOutcome.mode() == PlayMode.FALLBACK) {
-                victimReplayTracker.record(victimId, matchedSoundKey, victimVolume, nowMs);
-            } else {
-                victimReplayTracker.remove(victimId);
-            }
-        } else {
-            victimReplayTracker.remove(victimId);
         }
 
         if (world == null || config.radius() <= 0.0) {
@@ -193,6 +179,7 @@ public final class DeathSoundListener implements Listener {
             if (volume > 0.0f) {
                 playForListener(
                         nearby,
+                        deathLocation,
                         config,
                         matchedSoundKey,
                         volume,
@@ -206,55 +193,11 @@ public final class DeathSoundListener implements Listener {
     public void onPlayerRespawn(PlayerRespawnEvent event) {
         DeathSoundConfig config = plugin.pluginConfig();
         Player player = event.getPlayer();
-        UUID playerId = player.getUniqueId();
-        ActiveSound active = activeSounds.remove(playerId);
-
-        if (config.stopOnRespawn()) {
-            victimReplayTracker.remove(playerId);
-            if (active != null) {
-                stopActiveSound(player, active);
-            }
+        ActiveSound active = activeSounds.remove(player.getUniqueId());
+        if (!config.stopOnRespawn() || active == null) {
             return;
         }
-
-        VictimReplayTracker.PendingReplay pending = victimReplayTracker.peek(playerId);
-        if (pending == null) {
-            return;
-        }
-        if (!config.victimReplayOnRespawn()) {
-            victimReplayTracker.remove(playerId);
-            return;
-        }
-
-        long delayTicks = config.victimReplayDelayTicks();
-        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-            if (!victimReplayTracker.consumeIfMatches(playerId, pending)) {
-                return;
-            }
-            if (!player.isOnline() || player.isDead()) {
-                return;
-            }
-            DeathSoundConfig latestConfig = plugin.pluginConfig();
-            if (!VictimReplayTracker.shouldReplay(
-                    latestConfig.stopOnRespawn(),
-                    latestConfig.victimReplayOnRespawn(),
-                    pending.deathTimeMs(),
-                    System.currentTimeMillis(),
-                    latestConfig.victimSoundDurationMs()
-            )) {
-                return;
-            }
-            if (pending.volume() <= 0.0f) {
-                return;
-            }
-            playForListener(
-                    player,
-                    latestConfig,
-                    pending.soundKey(),
-                    pending.volume(),
-                    PlaybackMode.forDeathListener(playerId, playerId)
-            );
-        }, delayTicks);
+        stopActiveSound(player, active);
     }
 
     private static void stopActiveSound(Player player, ActiveSound active) {
@@ -266,8 +209,8 @@ public final class DeathSoundListener implements Listener {
     }
 
     /**
-     * Plays the configured default sound (or fallback if the target lacks the resource pack)
-     * for {@code /ds test [player]}.
+     * Simulates victim playback for {@code /ds test [player]} at the target's current location
+     * using the derived victim sound key (or fallback sound when the target lacks the resource pack).
      */
     public PlayOutcome playTestSound(Player target) {
         DeathSoundConfig config = plugin.pluginConfig();
@@ -275,55 +218,53 @@ public final class DeathSoundListener implements Listener {
         if (volume <= 0.0f) {
             return new PlayOutcome(PlayMode.SILENT_ZERO_VOLUME, "");
         }
-        return playForListener(target, config, config.defaultSound(), volume, PlaybackMode.forTest());
+        return playForListener(
+                target,
+                target.getLocation(),
+                config,
+                config.defaultSound(),
+                volume,
+                PlaybackMode.forTest()
+        );
     }
 
     public void clearRuntimeState() {
         activeSounds.clear();
-        victimReplayTracker.clear();
         resourcePackTracker.clear();
         cooldownTracker.clearAll();
     }
 
     private PlayOutcome playForListener(
             Player listener,
+            Location fixedLocation,
             DeathSoundConfig config,
-            String customSoundKey,
+            String baseSoundKey,
             float volume,
             PlaybackMode playbackMode
     ) {
         SoundCategory category = config.soundCategory();
         float pitch = config.pitch();
-        boolean nonPositional = playbackMode.isNonPositional();
+        boolean fixed = playbackMode.isFixedLocation();
+        Location playLocation = fixedLocation != null ? fixedLocation : listener.getLocation();
 
         if (resourcePackTracker.hasResourcePack(listener.getUniqueId())) {
-            if (customSoundKey != null && !customSoundKey.isBlank()) {
-                String trimmedKey = customSoundKey.trim();
-                if (nonPositional) {
-                    Optional<Key> adventureKey = PlaybackMode.parseSoundKey(trimmedKey, plugin.getLogger());
-                    if (adventureKey.isEmpty()) {
-                        return new PlayOutcome(PlayMode.SILENT_NO_SOUND, "");
-                    }
-                    listener.playSound(
-                            net.kyori.adventure.sound.Sound.sound(adventureKey.get(), category, volume, pitch),
-                            net.kyori.adventure.sound.Sound.Emitter.self()
-                    );
+            String resolvedKey = playbackMode.resolveSoundKey(baseSoundKey, config.victimSoundSuffix());
+            if (!resolvedKey.isEmpty()) {
+                if (fixed) {
+                    listener.playSound(playLocation, resolvedKey, category, volume, pitch);
                 } else {
-                    listener.playSound(listener, trimmedKey, category, volume, pitch);
+                    listener.playSound(listener, resolvedKey, category, volume, pitch);
                 }
-                activeSounds.put(listener.getUniqueId(), ActiveSound.custom(trimmedKey, category));
-                return new PlayOutcome(PlayMode.CUSTOM, trimmedKey);
+                activeSounds.put(listener.getUniqueId(), ActiveSound.custom(resolvedKey, category));
+                return new PlayOutcome(PlayMode.CUSTOM, resolvedKey);
             }
             return new PlayOutcome(PlayMode.SILENT_NO_SOUND, "");
         }
 
         Sound fallback = config.fallbackSound();
         if (fallback != null) {
-            if (nonPositional) {
-                listener.playSound(
-                        net.kyori.adventure.sound.Sound.sound(fallback, category, volume, pitch),
-                        net.kyori.adventure.sound.Sound.Emitter.self()
-                );
+            if (fixed) {
+                listener.playSound(playLocation, fallback, category, volume, pitch);
             } else {
                 listener.playSound(listener, fallback, category, volume, pitch);
             }

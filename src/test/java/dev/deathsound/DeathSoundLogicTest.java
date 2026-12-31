@@ -1,6 +1,5 @@
 package dev.deathsound;
 
-import net.kyori.adventure.key.Key;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.event.player.PlayerResourcePackStatusEvent;
 
@@ -38,9 +37,8 @@ public final class DeathSoundLogicTest {
         testRulePrioritySkipsChanceAndPool();
         testCooldownWithChanceOrdering();
         testConfigLoadingChanceAndPool();
-        testPlaybackModeRoutingAndKeyParsing();
-        testVictimReplayPolicyAndTracker();
-        testConfigLoadingVictimReplay();
+        testPlaybackModeRoutingAndVictimKeyDerivation();
+        testConfigLoadingVictimSoundSuffix();
         System.out.println("All DeathSound logic tests passed!");
     }
 
@@ -585,200 +583,163 @@ public final class DeathSoundLogicTest {
         );
     }
 
-    private static void testPlaybackModeRoutingAndKeyParsing() {
+    private static void testPlaybackModeRoutingAndVictimKeyDerivation() {
         UUID victimId = UUID.randomUUID();
         UUID nearbyId = UUID.randomUUID();
 
-        // Victim hears non-positional audio so death/respawn does not interrupt playback
+        // Victim uses fixed death-location playback with stereo victim sound key
         PlaybackMode victimMode = PlaybackMode.forDeathListener(victimId, victimId);
-        assert victimMode == PlaybackMode.NON_POSITIONAL : "Victim must use NON_POSITIONAL playback";
-        assert victimMode.isNonPositional() : "Victim playback mode must report non-positional";
+        assert victimMode == PlaybackMode.FIXED_LOCATION : "Victim must use FIXED_LOCATION playback";
+        assert victimMode.isFixedLocation() : "Victim playback mode must report fixed-location";
+        assert victimMode.usesVictimSoundKey() : "Victim playback mode must use victim sound key";
 
-        // Nearby listeners keep positional entity-bound attenuated playback
+        // Nearby listeners keep entity-bound mono playback with plugin distance attenuation
         PlaybackMode nearbyMode = PlaybackMode.forDeathListener(victimId, nearbyId);
-        assert nearbyMode == PlaybackMode.POSITIONAL_ATTENUATED : "Nearby listener must use POSITIONAL_ATTENUATED playback";
-        assert !nearbyMode.isNonPositional() : "Nearby playback mode must report positional";
+        assert nearbyMode == PlaybackMode.ENTITY_ATTENUATED : "Nearby listener must use ENTITY_ATTENUATED playback";
+        assert !nearbyMode.isFixedLocation() : "Nearby playback mode must report entity-bound";
+        assert !nearbyMode.usesVictimSoundKey() : "Nearby playback mode must keep base mono sound key";
 
-        // /ds test uses non-positional playback to simulate victim full playback
+        // /ds test simulates victim at target's current coordinates with victim sound key
         PlaybackMode testMode = PlaybackMode.forTest();
-        assert testMode == PlaybackMode.NON_POSITIONAL : "/ds test must use NON_POSITIONAL playback";
-        assert testMode.isNonPositional() : "/ds test playback mode must report non-positional";
+        assert testMode == PlaybackMode.FIXED_LOCATION : "/ds test must use FIXED_LOCATION playback";
+        assert testMode.isFixedLocation() : "/ds test playback mode must report fixed-location";
+        assert testMode.usesVictimSoundKey() : "/ds test playback mode must use victim sound key";
 
-        // Valid custom Adventure Key parsing
-        WarningCapture validCapture = new WarningCapture();
-        Optional<Key> defaultKey = PlaybackMode.parseSoundKey("deathsound:death.default", validCapture.logger);
-        assert defaultKey.isPresent() : "Valid namespaced sound key should parse";
-        assertEquals("deathsound", defaultKey.get().namespace(), "Parsed namespace");
-        assertEquals("death.default", defaultKey.get().value(), "Parsed value");
+        // Victim sound key derivation
+        assertEquals(
+                "deathsound:death.default.victim",
+                PlaybackMode.deriveVictimSoundKey("deathsound:death.default", ".victim"),
+                "Default key + .victim suffix"
+        );
+        assertEquals(
+                "deathsound:death.fall.victim",
+                PlaybackMode.deriveVictimSoundKey("deathsound:death.fall", ".victim"),
+                "Rule/pool key + .victim suffix"
+        );
+        assertEquals(
+                "deathsound:death.default.stereo",
+                PlaybackMode.deriveVictimSoundKey("deathsound:death.default", ".stereo"),
+                "Custom victim suffix"
+        );
+        assertEquals(
+                "deathsound:death.default.victim",
+                PlaybackMode.deriveVictimSoundKey("  deathsound:death.default  ", "  .victim  "),
+                "Trimmed key and suffix"
+        );
+        assertEquals(
+                "deathsound:death.default.victim",
+                PlaybackMode.deriveVictimSoundKey("deathsound:death.default.victim", ".victim"),
+                "Avoid double-appending suffix when key already ends with suffix"
+        );
+        assertEquals(
+                "deathsound:death.default",
+                PlaybackMode.deriveVictimSoundKey("deathsound:death.default", ""),
+                "Empty suffix keeps base key unchanged"
+        );
+        assertEquals(
+                "deathsound:death.default",
+                PlaybackMode.deriveVictimSoundKey("deathsound:death.default", "   "),
+                "Blank suffix keeps base key unchanged"
+        );
+        assertEquals(
+                "deathsound:death.default",
+                PlaybackMode.deriveVictimSoundKey("deathsound:death.default", null),
+                "Null suffix keeps base key unchanged"
+        );
+        assertEquals("", PlaybackMode.deriveVictimSoundKey(null, ".victim"), "Null base key -> empty");
+        assertEquals("", PlaybackMode.deriveVictimSoundKey("", ".victim"), "Empty base key -> empty");
+        assertEquals("", PlaybackMode.deriveVictimSoundKey("   ", ".victim"), "Blank base key -> empty");
 
-        Optional<Key> trimmedKey = PlaybackMode.parseSoundKey("  deathsound:death.fall  ", validCapture.logger);
-        assert trimmedKey.isPresent() : "Whitespace-padded sound key should parse";
-        assertEquals("deathsound:death.fall", trimmedKey.get().asString(), "Trimmed key string");
-
-        Optional<Key> unnamespacedKey = PlaybackMode.parseSoundKey("block.bell.use", validCapture.logger);
-        assert unnamespacedKey.isPresent() : "Unnamespaced key should default to minecraft namespace";
-        assertEquals("minecraft", unnamespacedKey.get().namespace(), "Default namespace");
-        assert validCapture.warnings.isEmpty() : "Valid keys should not emit warnings: " + validCapture.warnings;
-
-        // Blank / null keys return empty without throwing or warning
-        assert PlaybackMode.parseSoundKey(null, validCapture.logger).isEmpty() : "Null key -> empty";
-        assert PlaybackMode.parseSoundKey("", validCapture.logger).isEmpty() : "Empty key -> empty";
-        assert PlaybackMode.parseSoundKey("   ", validCapture.logger).isEmpty() : "Blank key -> empty";
-        assert validCapture.warnings.isEmpty() : "Blank/null keys should not emit parse-error warnings";
-
-        // Malformed keys return empty and emit warning without throwing
-        WarningCapture invalidCapture = new WarningCapture();
-        assert PlaybackMode.parseSoundKey("DeathSound:Invalid Upper", invalidCapture.logger).isEmpty()
-                : "Uppercase/space sound key must fail gracefully";
-        assert PlaybackMode.parseSoundKey("a:b:c", invalidCapture.logger).isEmpty()
-                : "Multi-colon sound key must fail gracefully";
-        assert invalidCapture.warnings.size() == 2
-                : "Expected 2 warnings for 2 malformed keys, got " + invalidCapture.warnings.size();
+        // Mode-aware resolveSoundKey routing
+        assertEquals(
+                "deathsound:death.default.victim",
+                victimMode.resolveSoundKey("deathsound:death.default", ".victim"),
+                "Victim resolves derived stereo key"
+        );
+        assertEquals(
+                "deathsound:death.default.victim",
+                testMode.resolveSoundKey("deathsound:death.default", ".victim"),
+                "/ds test resolves derived stereo key"
+        );
+        assertEquals(
+                "deathsound:death.default",
+                nearbyMode.resolveSoundKey("deathsound:death.default", ".victim"),
+                "Nearby listener resolves base mono key without suffix"
+        );
+        assertEquals(
+                "deathsound:death.pvp",
+                nearbyMode.resolveSoundKey("  deathsound:death.pvp  ", ".victim"),
+                "Nearby listener trims base mono key"
+        );
+        assertEquals("", victimMode.resolveSoundKey("   ", ".victim"), "Victim blank key -> empty");
+        assertEquals("", nearbyMode.resolveSoundKey(null, ".victim"), "Nearby null key -> empty");
     }
 
-    private static void testVictimReplayPolicyAndTracker() {
-        long deathTimeMs = 10_000L;
-        long durationMs = 14_000L;
-
-        // 1. Fast respawn -> replay
-        assert VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + 1_250L, durationMs)
-                : "Fast respawn within duration must replay";
-        assert VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + durationMs, durationMs)
-                : "Respawn at exact duration boundary must replay";
-
-        // 2. Slow respawn -> do not replay (already finished on death screen)
-        assert !VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + durationMs + 1L, durationMs)
-                : "Respawn 1ms beyond duration must not replay";
-        assert !VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + 30_000L, durationMs)
-                : "Slow respawn well beyond duration must not replay";
-
-        // 3. stop-on-respawn priority -> must NOT replay even on fast respawn with replay enabled
-        assert !VictimReplayTracker.shouldReplay(true, true, deathTimeMs, deathTimeMs + 250L, durationMs)
-                : "stop-on-respawn=true must take priority and disable replay";
-        assert !VictimReplayTracker.shouldReplay(true, false, deathTimeMs, deathTimeMs + 250L, durationMs)
-                : "stop-on-respawn=true with replay disabled must not replay";
-
-        // 4. victim-replay-on-respawn disabled -> must NOT replay even on fast respawn
-        assert !VictimReplayTracker.shouldReplay(false, false, deathTimeMs, deathTimeMs + 250L, durationMs)
-                : "victim-replay-on-respawn=false must not replay";
-
-        // 5. Edge cases: zero/negative duration disables replay; negative clock skew clamps elapsed to 0
-        assert !VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + 100L, 0L)
-                : "Zero sound duration must not replay";
-        assert !VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs + 100L, -1_000L)
-                : "Negative sound duration must not replay";
-        assert VictimReplayTracker.shouldReplay(false, true, deathTimeMs, deathTimeMs - 500L, durationMs)
-                : "Clock skew (now < deathTime) should clamp elapsed to 0 and replay";
-
-        // 6. VictimReplayTracker state lifecycle
-        VictimReplayTracker tracker = new VictimReplayTracker();
-        UUID alice = UUID.randomUUID();
-        UUID bob = UUID.randomUUID();
-
-        assert tracker.peek(alice) == null : "No pending replay initially";
-        VictimReplayTracker.PendingReplay first = tracker.record(alice, "deathsound:death.default", 1.0f, deathTimeMs);
-        assert tracker.pendingCount() == 1 : "Expected 1 tracked pending replay";
-        assertEquals("deathsound:death.default", tracker.peek(alice).soundKey(), "Recorded sound key");
-        assertApprox(1.0f, tracker.peek(alice).volume(), "Recorded volume");
-        assert tracker.peek(alice).deathTimeMs() == deathTimeMs : "Recorded death timestamp";
-
-        // Overwriting with a newer death invalidates the older pending entry
-        VictimReplayTracker.PendingReplay second = tracker.record(alice, "deathsound:death.fall", 0.8f, deathTimeMs + 5_000L);
-        assert !tracker.consumeIfMatches(alice, first) : "Stale pending entry must not consume newer entry";
-        assert tracker.peek(alice).equals(second) : "Newer pending entry must remain intact";
-        assert tracker.consumeIfMatches(alice, second) : "Matching pending entry must consume once";
-        assert !tracker.consumeIfMatches(alice, second) : "Second consume must fail";
-        assert tracker.peek(alice) == null : "Consumed entry must be removed";
-
-        // Player quit clears pending replay
-        VictimReplayTracker.PendingReplay bobPending = tracker.record(bob, "deathsound:death.default", 1.0f, deathTimeMs);
-        tracker.remove(bob);
-        assert !tracker.consumeIfMatches(bob, bobPending) : "Removed player entry must not be consumable";
-        assert tracker.pendingCount() == 0 : "Tracker should be empty after removal";
-
-        // clear() wipes all pending replays
-        tracker.record(alice, "deathsound:death.default", 1.0f, deathTimeMs);
-        tracker.record(bob, "deathsound:death.default", 1.0f, deathTimeMs);
-        tracker.clear();
-        assert tracker.pendingCount() == 0 : "Tracker should be empty after clear";
-    }
-
-    private static void testConfigLoadingVictimReplay() {
+    private static void testConfigLoadingVictimSoundSuffix() {
         // 1. Bundled config.yml defaults
         YamlConfiguration bundled = loadBundledConfig();
         bundled.set("fallback-sound", "");
         WarningCapture bundledCapture = new WarningCapture();
         DeathSoundConfig bundledCfg = DeathSoundConfig.load(bundled, bundledCapture.logger);
         assert !bundledCfg.stopOnRespawn() : "bundled stop-on-respawn default should be false";
-        assert bundledCfg.victimReplayOnRespawn() : "bundled victim-replay-on-respawn default should be true";
-        assert bundledCfg.victimReplayDelayTicks() == 5L : "bundled victim-replay-delay-ticks default should be 5";
-        assertDoubleApprox(14.0, bundledCfg.victimSoundDurationSeconds(), "bundled victim-sound-duration-seconds default");
-        assert bundledCfg.victimSoundDurationMs() == 14_000L : "bundled victim-sound-duration-ms default should be 14000";
+        assertEquals(".victim", bundledCfg.victimSoundSuffix(), "bundled victim-sound-suffix default");
+        assertEquals(
+                "deathsound:death.default.victim",
+                PlaybackMode.forTest().resolveSoundKey(bundledCfg.defaultSound(), bundledCfg.victimSoundSuffix()),
+                "bundled default victim sound key"
+        );
         assert bundledCapture.warnings.isEmpty() : "bundled config should emit no warnings: " + bundledCapture.warnings;
 
-        // 2. Omitted fields fall back to defaults without warnings
+        // 2. Omitted victim-sound-suffix defaults to ".victim" without warnings
         YamlConfiguration minimal = new YamlConfiguration();
         minimal.set("fallback-sound", "");
         WarningCapture minimalCapture = new WarningCapture();
         DeathSoundConfig minimalCfg = DeathSoundConfig.load(minimal, minimalCapture.logger);
-        assert minimalCfg.victimReplayOnRespawn() : "omitted victim-replay-on-respawn defaults to true";
-        assert minimalCfg.victimReplayDelayTicks() == 5L : "omitted victim-replay-delay-ticks defaults to 5";
-        assertDoubleApprox(14.0, minimalCfg.victimSoundDurationSeconds(), "omitted victim-sound-duration-seconds defaults to 14.0");
-        assert minimalCfg.victimSoundDurationMs() == 14_000L : "omitted victim-sound-duration-ms defaults to 14000";
-        assert minimalCapture.warnings.isEmpty() : "omitted replay fields should emit no warnings: " + minimalCapture.warnings;
+        assertEquals(".victim", minimalCfg.victimSoundSuffix(), "omitted victim-sound-suffix defaults to .victim");
+        assert minimalCapture.warnings.isEmpty() : "omitted victim-sound-suffix should emit no warnings: " + minimalCapture.warnings;
 
-        // 3. Explicit custom values (including zero boundary values)
+        // 3. Explicit custom suffix (trimmed) & stop-on-respawn=true
         YamlConfiguration customYaml = loadYaml("""
                 fallback-sound: ""
+                default-sound: "deathsound:death.custom"
+                victim-sound-suffix: "  .stereo  "
                 stop-on-respawn: true
-                victim-replay-on-respawn: false
-                victim-replay-delay-ticks: 12
-                victim-sound-duration-seconds: 22.5
                 """);
         WarningCapture customCapture = new WarningCapture();
         DeathSoundConfig customCfg = DeathSoundConfig.load(customYaml, customCapture.logger);
         assert customCfg.stopOnRespawn() : "custom stop-on-respawn=true";
-        assert !customCfg.victimReplayOnRespawn() : "custom victim-replay-on-respawn=false";
-        assert customCfg.victimReplayDelayTicks() == 12L : "custom victim-replay-delay-ticks=12";
-        assertDoubleApprox(22.5, customCfg.victimSoundDurationSeconds(), "custom victim-sound-duration-seconds=22.5");
-        assert customCfg.victimSoundDurationMs() == 22_500L : "custom victim-sound-duration-ms=22500";
-        assert customCapture.warnings.isEmpty() : "valid custom replay config should emit no warnings: " + customCapture.warnings;
+        assertEquals(".stereo", customCfg.victimSoundSuffix(), "custom trimmed victim-sound-suffix");
+        UUID victimId = UUID.randomUUID();
+        UUID nearbyId = UUID.randomUUID();
+        assertEquals(
+                "deathsound:death.custom.stereo",
+                PlaybackMode.forDeathListener(victimId, victimId)
+                        .resolveSoundKey(customCfg.defaultSound(), customCfg.victimSoundSuffix()),
+                "custom suffix applied for victim"
+        );
+        assertEquals(
+                "deathsound:death.custom",
+                PlaybackMode.forDeathListener(victimId, nearbyId)
+                        .resolveSoundKey(customCfg.defaultSound(), customCfg.victimSoundSuffix()),
+                "custom suffix not applied for nearby player"
+        );
+        assert customCapture.warnings.isEmpty() : "valid custom config should emit no warnings: " + customCapture.warnings;
 
-        YamlConfiguration zeroYaml = loadYaml("""
+        // 4. Explicit empty suffix disables suffix appending
+        YamlConfiguration emptySuffixYaml = loadYaml("""
                 fallback-sound: ""
-                victim-replay-delay-ticks: 0
-                victim-sound-duration-seconds: 0.0
+                default-sound: "deathsound:death.default"
+                victim-sound-suffix: ""
                 """);
-        WarningCapture zeroCapture = new WarningCapture();
-        DeathSoundConfig zeroCfg = DeathSoundConfig.load(zeroYaml, zeroCapture.logger);
-        assert zeroCfg.victimReplayDelayTicks() == 0L : "zero delay ticks allowed";
-        assertDoubleApprox(0.0, zeroCfg.victimSoundDurationSeconds(), "zero duration seconds allowed");
-        assert zeroCfg.victimSoundDurationMs() == 0L : "zero duration ms";
-        assert zeroCapture.warnings.isEmpty() : "zero replay values should emit no warnings: " + zeroCapture.warnings;
-
-        // 4. Negative and malformed values clamp/fallback with warnings
-        YamlConfiguration invalidNegYaml = loadYaml("""
-                fallback-sound: ""
-                victim-replay-delay-ticks: -3
-                victim-sound-duration-seconds: -5.5
-                """);
-        WarningCapture negCapture = new WarningCapture();
-        DeathSoundConfig negCfg = DeathSoundConfig.load(invalidNegYaml, negCapture.logger);
-        assert negCfg.victimReplayDelayTicks() == 0L : "negative delay ticks clamped to 0";
-        assertDoubleApprox(0.0, negCfg.victimSoundDurationSeconds(), "negative duration clamped to 0.0");
-        assert negCfg.victimSoundDurationMs() == 0L : "negative duration ms clamped to 0";
-        assert negCapture.warnings.size() == 2 : "expected 2 warnings for negative replay values, got " + negCapture.warnings.size();
-
-        YamlConfiguration malformedYaml = loadYaml("""
-                fallback-sound: ""
-                victim-replay-delay-ticks: "not-a-tick"
-                victim-sound-duration-seconds: "not-a-number"
-                """);
-        WarningCapture malformedCapture = new WarningCapture();
-        DeathSoundConfig malformedCfg = DeathSoundConfig.load(malformedYaml, malformedCapture.logger);
-        assert malformedCfg.victimReplayDelayTicks() == 5L : "malformed delay ticks falls back to 5";
-        assertDoubleApprox(14.0, malformedCfg.victimSoundDurationSeconds(), "malformed duration falls back to 14.0");
-        assert malformedCapture.warnings.size() == 2 : "expected 2 warnings for malformed replay values, got " + malformedCapture.warnings.size();
+        WarningCapture emptyCapture = new WarningCapture();
+        DeathSoundConfig emptyCfg = DeathSoundConfig.load(emptySuffixYaml, emptyCapture.logger);
+        assertEquals("", emptyCfg.victimSoundSuffix(), "explicit empty victim-sound-suffix");
+        assertEquals(
+                "deathsound:death.default",
+                PlaybackMode.forTest().resolveSoundKey(emptyCfg.defaultSound(), emptyCfg.victimSoundSuffix()),
+                "empty suffix keeps base key for victim"
+        );
+        assert emptyCapture.warnings.isEmpty() : "empty victim-sound-suffix should emit no warnings: " + emptyCapture.warnings;
     }
 
     private static YamlConfiguration loadBundledConfig() {

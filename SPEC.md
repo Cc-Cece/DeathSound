@@ -41,3 +41,12 @@
 - 修法：死亡时照常给死者非定位播放（死亡界面能听）；记录死者待重播信息（音效键、音量、死亡时间）。PlayerRespawnEvent 后延迟 victim-replay-delay-ticks（默认5 tick）判断：stop-on-respawn=true 时按原逻辑停播不重播；否则若 victim-replay-on-respawn=true（默认）且距死亡未超过 victim-sound-duration-seconds（默认14秒，约默认音效13.68秒），对死者非定位重播同一音效完整版；超过时长说明死亡界面已听完，不重播防重复。玩家退出清理待重播。重播时玩家须在线。
 - 配置新增 victim-replay-on-respawn / victim-replay-delay-ticks / victim-sound-duration-seconds，中文注释，config 解析与纯逻辑判定（是否重播）可测，单元测试覆盖：快速复活重播、慢复活不重播、stop-on-respawn 优先、开关关闭不重播。
 - 版本升 1.1.2，README 同步。
+
+## 追加（1.2.0 死者固定坐标+双声道，删复活重播）
+- 根因修正：Adventure Sound.Emitter.self() 在 Paper 转为 ClientboundSoundEntityPacket，仍绑死者实体；死亡动画约20 tick后尸体消失，声音被停。周围人绑自身活实体故正常。
+- 死者：死亡时在固定死亡点坐标播放（Bukkit Location 重载，ClientboundSoundPacket，不绑实体），使用单独双声道音效键：选中音效键 + 配置 victim-sound-suffix（默认 ".victim"，如 deathsound:death.default.victim）；双声道立体声不做距离衰减，死亡界面与复活传送后持续。无资源包兜底同样固定坐标播放。
+- 周围玩家：保持单声道原音效键、自身实体播放、插件线性距离衰减。
+- /ds test：模拟死者，目标当前位置固定坐标播放 victim 键。
+- 删除复活重播：移除 VictimReplayTracker、victim-replay-* 与 victim-sound-duration-seconds 配置及相关测试；stop-on-respawn 保留，停播实际播放的 victim 键。
+- 资源包：sounds.json 新增 death.default.victim（stream true），文件 death/default_victim.ogg 为双声道（双单声道）；原 death.default 单声道保留。音效文件不入公开仓库（.gitignore）。
+- 版本 1.2.0，README/config 同步，单元测试覆盖 victim 键派生与播放模式路由。
