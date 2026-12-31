@@ -19,3 +19,11 @@
 - README 中文：玩法、配置表、资源包说明（音效键 deathsound:death.default，文件放 assets/deathsound/sounds/death/default.ogg，sounds.json 示例）、构建命令。
 - resourcepack/ 目录：pack.mcmeta（26.3 对应 pack_format 查证后写，不确定注明）、assets/deathsound/sounds.json 定义 death.default（占位，ogg 文件后补，README 注明）。
 - 不要提交任何密钥/令牌。构建 JAVA_HOME=~/workspace/tools/jdk-25.0.5.1+2 ./gradlew check jar 必须全绿；Gradle 守护进程若异常可用 JDK25 javac 直编 paper-api 兜底（参考 VillagerGreeting 构建说明），但先试 gradle。
+
+## 追加（2026-12-31 概率随机）
+- config 新增 chance（默认 1.0，钳制 0..1）：未命中死因规则时先掷概率，roll>=chance 不播。
+- config 新增 pool 列表（sound+weight，默认单首 deathsound:death.default 权重1）：命中概率后按权重随机选歌；pool 为空/全无效回退 default-sound；weight<=0 或 sound 空条目忽略并警告。
+- 死因规则命中时跳过概率与随机，直接播规则音效。
+- 冷却顺序：先判冷却再掷概率？实现需明确：概率未命中不应消耗冷却（否则低概率+冷却叠加）。故先匹配规则/掷概率决定播不播，决定播才占冷却。
+- 纯逻辑类可测：注入随机数（double roll / RandomGenerator），单元测试覆盖 chance 边界、权重分布选择、规则优先、pool 回退。
+- 版本升 1.1.0，README/config 中文注释同步。

@@ -4,16 +4,16 @@
 
 ## 玩法与特性
 
-- **全员触发**：监听全部玩家死亡（`PlayerDeathEvent`），自动播放死亡音效。
+- **全员触发与概率随机**：监听全部玩家死亡（`PlayerDeathEvent`），支持配置 `chance` 触发概率（默认 `1.0`，自动钳制在 `0.0 ~ 1.0`）与 `pool` 加权随机曲池（默认单首 `deathsound:death.default` 权重 `1`；池空或全无效时回退 `default-sound`）。
 - **范围与线性衰减**：听众为「死者本人 + 同世界死亡点半径内（默认 `32` 格）玩家」；音量随距离线性衰减至边缘最小音量（默认 `0.05`，可配置关闭衰减或调为 `0`）。
-- **冷却防刷**：同一玩家死亡触发默认 `10` 秒冷却，冷却内再次死亡不重复播放。
+- **冷却防刷（不与概率叠加误伤）**：同一玩家死亡触发默认 `10` 秒冷却，冷却内再次死亡不重复播放；顺序上先匹配规则 / 掷概率决定是否播放，仅决定播放时才占用冷却（概率未命中不消耗冷却）。
 - **复活停播可选**：默认复活不停播（播完为止）；开启 `stop-on-respawn: true` 后玩家复活时自动对该玩家 `stopSound`。
 - **资源包状态识别与原版兜底**：
   - 默认播放自定义音效键 `deathsound:death.default`（由配套资源包提供）。
   - 通过 `PlayerResourcePackStatusEvent` 记录每位玩家是否成功加载资源包（`SUCCESSFULLY_LOADED`）。
   - 未接受、拒绝、下载失败、加载失败或服务器暂未下发资源包的玩家（含死者本人），自动播放原版兜底音效（默认 `BLOCK_BELL_USE`；留空 `""` 则不兜底）。
-- **资源包自动下发**：支持在 `config.yml` 配置资源包 `url`、`sha1`、`required` 与提示文案，玩家进服时自动下发；`url` 留空时不下发（第一版默认留空、仅播兜底）。
-- **死因规则预留**：支持在 `config.yml` 的 `rules` 列表中按 `cause`（`DamageCause`）、`killer-type`（`EntityType`）与 `priority` 匹配专属音效，特定规则优先于默认音效。第一版默认不启用任何规则，仅提供注释示例。
+- **资源包自动下发**：支持在 `config.yml` 配置资源包 `url`、`sha1`、`required` 与提示文案，玩家进服时自动下发；`url` 留空时不下发（默认留空、仅播兜底）。
+- **死因规则优先**：支持在 `config.yml` 的 `rules` 列表中按 `cause`（`DamageCause`）、`killer-type`（`EntityType`）与 `priority` 匹配专属音效；**命中规则时跳过 `chance` 概率与 `pool` 随机，直接播放规则音效**。默认不启用任何规则，仅提供注释示例。
 
 ## 命令与权限
 
@@ -29,7 +29,9 @@
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 插件总开关（关闭后不响应死亡事件，仍可用 `/ds test` 试播） |
-| `default-sound` | `"deathsound:death.default"` | 默认自定义音效键 |
+| `default-sound` | `"deathsound:death.default"` | 默认自定义音效键（`pool` 为空或全无效时回退到此音效，`/ds test` 试播此音效） |
+| `chance` | `1.0` | 未命中死因规则时的触发概率，自动钳制在 `0.0` ~ `1.0`（`roll >= chance` 不播，且不消耗冷却） |
+| `pool` | `[{sound: "deathsound:death.default", weight: 1}]` | 加权随机曲池，命中 `chance` 后按 `weight` 随机选曲；`weight <= 0` 或 `sound` 为空的条目会被忽略并警告，为空/全无效回退 `default-sound` |
 | `fallback-sound` | `"BLOCK_BELL_USE"` | 无资源包时的原版兜底音效（支持枚举名如 `BLOCK_BELL_USE` 或命名空间键如 `minecraft:block.bell.use`，留空 `""` 不兜底） |
 | `sound-category` | `"MASTER"` | 声道类别（`MASTER` / `PLAYERS` / `RECORDS` / `MUSIC` 等） |
 | `radius` | `32.0` | 听众半径（格，同世界；`0` 表示仅死者本人可听） |
@@ -37,13 +39,26 @@
 | `pitch` | `1.0` | 音调（`0.5` ~ `2.0`） |
 | `attenuation.enabled` | `true` | 是否开启距离线性衰减 |
 | `attenuation.min-volume` | `0.05` | 半径边缘的最小音量（线性衰减下限） |
-| `cooldown-seconds` | `10.0` | 同一玩家触发冷却（秒，`0` 为关闭） |
+| `cooldown-seconds` | `10.0` | 同一玩家触发冷却（秒，`0` 为关闭；仅决定播放时才占用冷却，概率未命中不消耗冷却） |
 | `stop-on-respawn` | `false` | 玩家复活时是否停止播放（`false` 播完为止，`true` 复活停播） |
 | `resource-pack.url` | `""` | 配套资源包直链 URL（为空不下发） |
 | `resource-pack.sha1` | `""` | 资源包 zip 的 40 位十六进制 SHA-1（可选，推荐填写） |
 | `resource-pack.required` | `false` | 是否强制要求接受资源包（NeoL 正式下发时设为 `true`） |
 | `resource-pack.prompt` | 中文提示语 | 客户端资源包确认弹窗提示文字 |
-| `rules` | `[]` | 死因规则列表，每项支持 `cause`、`killer-type`、`sound`、`priority` |
+| `rules` | `[]` | 死因规则列表，每项支持 `cause`、`killer-type`、`sound`、`priority`；命中规则时跳过 `chance` 与 `pool` |
+
+### 随机曲池与概率配置示例
+
+```yaml
+chance: 0.5
+pool:
+  - sound: "deathsound:death.default"
+    weight: 5
+  - sound: "deathsound:death.rare"
+    weight: 1
+```
+
+未命中 `rules` 时，有 `50%` 概率触发播放；命中概率后按 `5:1` 权重在曲池中随机选取一首播放。若某次死亡未命中概率，则不播放且**不消耗**冷却。
 
 ### 死因规则配置示例
 
@@ -61,7 +76,7 @@ rules:
     priority: 15
 ```
 
-匹配顺序：`priority` 越大越优先 → 条件更具体（同时限定 `cause` 与 `killer-type` > 单条件 > 通配） → 列表靠前；均不命中则使用 `default-sound`。
+匹配顺序：`priority` 越大越优先 → 条件更具体（同时限定 `cause` 与 `killer-type` > 单条件 > 通配） → 列表靠前；命中规则时直接播放规则音效（跳过 `chance` 与 `pool`），均不命中则进入 `chance` 概率与 `pool` 随机流程（`pool` 无有效项时回退 `default-sound`）。
 
 ## 资源包说明（`resourcepack/`）
 
@@ -119,6 +134,6 @@ resourcepack/
 JAVA_HOME=~/workspace/tools/jdk-25.0.5.1+2 ./gradlew check jar
 ```
 
-- `check` 会运行 `runDeathSoundLogicTests`（使用 `-ea` 执行距离衰减、冷却、死因规则匹配与资源包状态追踪单元测试）。
-- 构建产物位于 `build/libs/DeathSound-1.0.0.jar`，复制到 Paper 26.3 服务器的 `plugins/` 目录即可。
+- `check` 会运行 `runDeathSoundLogicTests`（使用 `-ea` 执行距离衰减、冷却、死因规则匹配、概率与加权曲池选择、配置解析及资源包状态追踪单元测试）。
+- 构建产物位于 `build/libs/DeathSound-1.1.0.jar`，复制到 Paper 26.3 服务器的 `plugins/` 目录即可。
 - 若容器或双栈网络环境下 Gradle 守护进程回环连接失败，可附带 `GRADLE_OPTS="-Djava.net.preferIPv4Stack=true"` 或 `--no-daemon` 重试；若守护进程仍异常，也可直接使用 JDK 25 `javac` 挂载本地缓存的 `paper-api-26.3*.jar` 编译源码兜底。

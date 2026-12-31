@@ -1,9 +1,23 @@
 package dev.deathsound;
 
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.event.player.PlayerResourcePackStatusEvent;
 
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Random;
 import java.util.UUID;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.random.RandomGenerator;
 
 /**
  * Standalone assertion-based unit test runner executed by Gradle {@code check} with {@code -ea}.
@@ -11,12 +25,18 @@ import java.util.UUID;
 public final class DeathSoundLogicTest {
 
     private static final float EPS = 1e-5f;
+    private static final double DOUBLE_EPS = 1e-9;
 
     public static void main(String[] args) {
         testAttenuationCalculator();
         testCooldownTracker();
         testDeathRuleMatcher();
         testResourcePackTracker();
+        testChanceBoundariesAndClamping();
+        testWeightedPoolSelectionAndFallback();
+        testRulePrioritySkipsChanceAndPool();
+        testCooldownWithChanceOrdering();
+        testConfigLoadingChanceAndPool();
         System.out.println("All DeathSound logic tests passed!");
     }
 
@@ -94,6 +114,7 @@ public final class DeathSoundLogicTest {
 
         // Empty rules -> default sound
         assertEquals(defaultSound, DeathRuleMatcher.resolveSound(List.of(), defaultSound, "FALL", null), "empty rules");
+        assert DeathRuleMatcher.matchRule(List.of(), "FALL", null).isEmpty() : "empty rules matchRule empty";
 
         List<DeathRule> rules = List.of(
                 DeathRule.of("FALL", null, "deathsound:death.fall", 10),
@@ -107,6 +128,7 @@ public final class DeathSoundLogicTest {
 
         // Unmatched cause -> default
         assertEquals(defaultSound, DeathRuleMatcher.resolveSound(rules, defaultSound, "DROWNING", null), "unmatched -> default");
+        assert DeathRuleMatcher.matchRule(rules, "DROWNING", null).isEmpty() : "unmatched matchRule empty";
 
         // Blank sound rule ignored -> falls back to default
         assertEquals(defaultSound, DeathRuleMatcher.resolveSound(rules, defaultSound, "LAVA", null), "blank sound rule ignored");
@@ -196,8 +218,422 @@ public final class DeathSoundLogicTest {
         assert threw : "Invalid SHA-1 should throw IllegalArgumentException";
     }
 
+    private static void testChanceBoundariesAndClamping() {
+        // Clamping [0.0, 1.0]
+        assertDoubleApprox(0.0, DeathSoundSelector.clampChance(-1.0), "clamp -1");
+        assertDoubleApprox(0.0, DeathSoundSelector.clampChance(-0.0001), "clamp negative epsilon");
+        assertDoubleApprox(0.0, DeathSoundSelector.clampChance(0.0), "clamp 0");
+        assertDoubleApprox(0.35, DeathSoundSelector.clampChance(0.35), "clamp mid");
+        assertDoubleApprox(1.0, DeathSoundSelector.clampChance(1.0), "clamp 1");
+        assertDoubleApprox(1.0, DeathSoundSelector.clampChance(1.5), "clamp >1");
+        assertDoubleApprox(1.0, DeathSoundSelector.clampChance(Double.POSITIVE_INFINITY), "clamp +inf");
+        assertDoubleApprox(0.0, DeathSoundSelector.clampChance(Double.NEGATIVE_INFINITY), "clamp -inf");
+        assertDoubleApprox(0.0, DeathSoundSelector.clampChance(Double.NaN), "clamp NaN");
+
+        // Boundary: chance == 0 never plays (even at roll == 0.0)
+        assert !DeathSoundSelector.shouldTrigger(0.0, 0.0) : "chance=0, roll=0 must not trigger";
+        assert !DeathSoundSelector.shouldTrigger(-0.5, 0.0) : "clamped chance=0 must not trigger";
+
+        // Boundary: chance == 1 always plays for any valid roll in [0.0, 1.0)
+        assert DeathSoundSelector.shouldTrigger(1.0, 0.0) : "chance=1, roll=0 must trigger";
+        assert DeathSoundSelector.shouldTrigger(1.0, Math.nextDown(1.0)) : "chance=1, roll=nextDown(1) must trigger";
+        assert DeathSoundSelector.shouldTrigger(2.0, Math.nextDown(1.0)) : "clamped chance=1 must trigger";
+        assert !DeathSoundSelector.shouldTrigger(1.0, 1.0) : "roll==chance (1.0>=1.0) must not trigger";
+
+        // Exact equality boundary: roll == chance -> does NOT play; just below -> plays
+        assert !DeathSoundSelector.shouldTrigger(0.5, 0.5) : "roll == chance (0.5) must not trigger";
+        assert DeathSoundSelector.shouldTrigger(0.5, Math.nextDown(0.5)) : "roll < chance must trigger";
+        assert !DeathSoundSelector.shouldTrigger(0.5, Math.nextUp(0.5)) : "roll > chance must not trigger";
+        assert !DeathSoundSelector.shouldTrigger(0.25, 0.25) : "roll == chance (0.25) must not trigger";
+        assert !DeathSoundSelector.shouldTrigger(0.5, Double.NaN) : "NaN roll must not trigger";
+
+        // selectSound with explicit rolls on chance boundaries
+        List<SoundPoolEntry> singlePool = List.of(SoundPoolEntry.of("deathsound:death.default", 1));
+        assert DeathSoundSelector.selectSound(
+                List.of(), singlePool, "deathsound:death.default", "FALL", null, 0.0, 0.0, 0.0
+        ).isEmpty() : "chance=0 selectSound must return empty";
+        assertEquals(
+                "deathsound:death.default",
+                DeathSoundSelector.selectSound(
+                        List.of(), singlePool, "deathsound:death.default", "FALL", null, 1.0, Math.nextDown(1.0), 0.0
+                ).orElse(""),
+                "chance=1 selectSound must play"
+        );
+        assert DeathSoundSelector.selectSound(
+                List.of(), singlePool, "deathsound:death.default", "FALL", null, 0.4, 0.4, 0.0
+        ).isEmpty() : "roll==chance selectSound must return empty";
+        assertEquals(
+                "deathsound:death.default",
+                DeathSoundSelector.selectSound(
+                        List.of(), singlePool, "deathsound:death.default", "FALL", null, 0.4, 0.399999, 0.0
+                ).orElse(""),
+                "roll<chance selectSound must play"
+        );
+
+        // Seeded RandomGenerator statistical check for chance=0.3
+        RandomGenerator rng = new Random(42L);
+        int hits = 0;
+        int trials = 20_000;
+        for (int i = 0; i < trials; i++) {
+            if (DeathSoundSelector.selectSound(
+                    List.of(), singlePool, "deathsound:death.default", "DROWNING", null, 0.3, rng
+            ).isPresent()) {
+                hits++;
+            }
+        }
+        double hitRate = (double) hits / trials;
+        assert hitRate > 0.28 && hitRate < 0.32 : "Expected ~0.30 hit rate, got " + hitRate;
+    }
+
+    private static void testWeightedPoolSelectionAndFallback() {
+        String defaultSound = "deathsound:death.default";
+
+        // Default single entry pool
+        List<SoundPoolEntry> singlePool = List.of(SoundPoolEntry.of(defaultSound, 1));
+        assertEquals(defaultSound, DeathSoundSelector.selectFromPool(singlePool, defaultSound, 0.0), "single pool 0.0");
+        assertEquals(defaultSound, DeathSoundSelector.selectFromPool(singlePool, defaultSound, 0.5), "single pool 0.5");
+        assertEquals(defaultSound, DeathSoundSelector.selectFromPool(singlePool, defaultSound, Math.nextDown(1.0)), "single pool edge");
+
+        // Multi-entry deterministic boundary selection: weights 1, 3, 6 (total 10 -> [0,0.1), [0.1,0.4), [0.4,1.0))
+        List<SoundPoolEntry> weightedPool = List.of(
+                SoundPoolEntry.of("deathsound:death.a", 1),
+                SoundPoolEntry.of("deathsound:death.b", 3),
+                SoundPoolEntry.of("deathsound:death.c", 6)
+        );
+        assertEquals("deathsound:death.a", DeathSoundSelector.selectFromPool(weightedPool, defaultSound, 0.0), "weight roll 0.0");
+        assertEquals("deathsound:death.a", DeathSoundSelector.selectFromPool(weightedPool, defaultSound, 0.0999999), "weight roll < 0.1");
+        assertEquals("deathsound:death.b", DeathSoundSelector.selectFromPool(weightedPool, defaultSound, 0.1), "weight roll == 0.1");
+        assertEquals("deathsound:death.b", DeathSoundSelector.selectFromPool(weightedPool, defaultSound, 0.3999999), "weight roll < 0.4");
+        assertEquals("deathsound:death.c", DeathSoundSelector.selectFromPool(weightedPool, defaultSound, 0.4), "weight roll == 0.4");
+        assertEquals("deathsound:death.c", DeathSoundSelector.selectFromPool(weightedPool, defaultSound, Math.nextDown(1.0)), "weight roll near 1.0");
+        assertEquals("deathsound:death.c", DeathSoundSelector.selectFromPool(weightedPool, defaultSound, 1.0), "weight roll 1.0 clamped");
+
+        // Fractional weights: 0.5 vs 1.5 (total 2.0 -> cutoff 0.25)
+        List<SoundPoolEntry> fractionalPool = List.of(
+                SoundPoolEntry.of("deathsound:death.x", 0.5),
+                SoundPoolEntry.of("deathsound:death.y", 1.5)
+        );
+        assertEquals("deathsound:death.x", DeathSoundSelector.selectFromPool(fractionalPool, defaultSound, 0.2499), "fractional x");
+        assertEquals("deathsound:death.y", DeathSoundSelector.selectFromPool(fractionalPool, defaultSound, 0.25), "fractional y");
+
+        // Statistical distribution check with seeded RandomGenerator
+        RandomGenerator rng = new Random(12345L);
+        Map<String, Integer> counts = new HashMap<>();
+        int samples = 20_000;
+        for (int i = 0; i < samples; i++) {
+            String picked = DeathSoundSelector.selectFromPool(weightedPool, defaultSound, rng);
+            counts.merge(picked, 1, Integer::sum);
+        }
+        double rateA = counts.getOrDefault("deathsound:death.a", 0) / (double) samples;
+        double rateB = counts.getOrDefault("deathsound:death.b", 0) / (double) samples;
+        double rateC = counts.getOrDefault("deathsound:death.c", 0) / (double) samples;
+        assert Math.abs(rateA - 0.10) < 0.02 : "Expected A ~0.10, got " + rateA;
+        assert Math.abs(rateB - 0.30) < 0.02 : "Expected B ~0.30, got " + rateB;
+        assert Math.abs(rateC - 0.60) < 0.02 : "Expected C ~0.60, got " + rateC;
+
+        // Pool fallback: null / empty / all-invalid -> defaultSound
+        assertEquals(defaultSound, DeathSoundSelector.selectFromPool(null, defaultSound, 0.5), "null pool fallback");
+        assertEquals(defaultSound, DeathSoundSelector.selectFromPool(List.of(), defaultSound, 0.5), "empty pool fallback");
+
+        List<SoundPoolEntry> allInvalid = new ArrayList<>();
+        allInvalid.add(null);
+        allInvalid.add(SoundPoolEntry.of("", 5));
+        allInvalid.add(SoundPoolEntry.of("   ", 5));
+        allInvalid.add(SoundPoolEntry.of("deathsound:death.zero", 0));
+        allInvalid.add(SoundPoolEntry.of("deathsound:death.neg", -3));
+        allInvalid.add(SoundPoolEntry.of("deathsound:death.nan", Double.NaN));
+        allInvalid.add(SoundPoolEntry.of("deathsound:death.inf", Double.POSITIVE_INFINITY));
+        assertEquals(defaultSound, DeathSoundSelector.selectFromPool(allInvalid, defaultSound, 0.5), "all-invalid pool fallback");
+        assertEquals(defaultSound, DeathSoundSelector.selectFromPool(allInvalid, defaultSound, rng), "all-invalid pool RNG fallback");
+
+        // Mixed valid & invalid entries -> invalid entries are ignored
+        List<SoundPoolEntry> mixedPool = List.of(
+                SoundPoolEntry.of("", 100),
+                SoundPoolEntry.of("deathsound:death.bad", 0),
+                SoundPoolEntry.of("deathsound:death.neg", -10),
+                SoundPoolEntry.of("deathsound:death.valid1", 1),
+                SoundPoolEntry.of("deathsound:death.valid2", 3)
+        );
+        assertEquals("deathsound:death.valid1", DeathSoundSelector.selectFromPool(mixedPool, defaultSound, 0.24), "mixed valid1");
+        assertEquals("deathsound:death.valid2", DeathSoundSelector.selectFromPool(mixedPool, defaultSound, 0.25), "mixed valid2");
+    }
+
+    private static void testRulePrioritySkipsChanceAndPool() {
+        List<DeathRule> rules = List.of(
+                DeathRule.of("FALL", null, "deathsound:death.fall", 10),
+                DeathRule.of("ENTITY_ATTACK", "PLAYER", "deathsound:death.pvp", 20)
+        );
+        List<SoundPoolEntry> pool = List.of(
+                SoundPoolEntry.of("deathsound:death.pool1", 1),
+                SoundPoolEntry.of("deathsound:death.pool2", 1)
+        );
+        String defaultSound = "deathsound:death.default";
+
+        // Even when chance == 0.0 and roll == 0.99, matching rule MUST play and skip chance & pool
+        Optional<String> fallResult = DeathSoundSelector.selectSound(
+                rules, pool, defaultSound, "FALL", null, 0.0, 0.99, 0.5
+        );
+        assertEquals("deathsound:death.fall", fallResult.orElse(""), "rule skips chance=0 and pool");
+
+        Optional<String> pvpResult = DeathSoundSelector.selectSound(
+                rules, pool, defaultSound, "ENTITY_ATTACK", "PLAYER", 0.0, 0.99, 0.5
+        );
+        assertEquals("deathsound:death.pvp", pvpResult.orElse(""), "pvp rule skips chance=0 and pool");
+
+        // Verify RandomGenerator is NOT even called when a rule matches
+        RandomGenerator throwingRng = new RandomGenerator() {
+            @Override
+            public long nextLong() {
+                throw new AssertionError("RNG must not be called when a death rule matches");
+            }
+        };
+        Optional<String> ruleWithThrowingRng = DeathSoundSelector.selectSound(
+                rules, pool, defaultSound, "FALL", null, 0.1, throwingRng
+        );
+        assertEquals("deathsound:death.fall", ruleWithThrowingRng.orElse(""), "rule match must not invoke RNG");
+
+        // Unmatched cause respects chance=0 -> empty
+        assert DeathSoundSelector.selectSound(
+                rules, pool, defaultSound, "DROWNING", null, 0.0, 0.0, 0.0
+        ).isEmpty() : "unmatched cause obeys chance=0";
+
+        // Unmatched cause with chance hit picks from pool
+        assertEquals(
+                "deathsound:death.pool2",
+                DeathSoundSelector.selectSound(
+                        rules, pool, defaultSound, "DROWNING", null, 0.5, 0.1, 0.75
+                ).orElse(""),
+                "unmatched cause picks from pool"
+        );
+    }
+
+    private static void testCooldownWithChanceOrdering() {
+        CooldownTracker tracker = new CooldownTracker();
+        UUID alice = UUID.randomUUID();
+        UUID bob = UUID.randomUUID();
+        long cooldownMs = 10_000L;
+
+        List<DeathRule> rules = List.of(DeathRule.of("FALL", null, "deathsound:death.fall", 10));
+        List<SoundPoolEntry> pool = List.of(SoundPoolEntry.of("deathsound:death.pool", 1));
+        String defaultSound = "deathsound:death.default";
+
+        // t=1000: chance misses (roll=0.5 >= chance=0.5) -> must NOT play AND must NOT consume cooldown
+        Optional<String> miss1 = DeathSoundSelector.selectSoundWithCooldown(
+                rules, pool, defaultSound, "DROWNING", null, 0.5, 0.5, 0.0,
+                tracker, alice, 1_000L, cooldownMs
+        );
+        assert miss1.isEmpty() : "Chance miss must not play";
+        assert tracker.remainingCooldownMs(alice, 1_000L, cooldownMs) == 0L : "Chance miss must not consume cooldown";
+        assert tracker.trackedCount() == 0 : "No cooldown entry should be recorded on miss";
+
+        // t=1500: chance hits (roll=0.49 < 0.5) -> succeeds immediately because previous miss did NOT consume cooldown
+        Optional<String> hit1 = DeathSoundSelector.selectSoundWithCooldown(
+                rules, pool, defaultSound, "DROWNING", null, 0.5, 0.49, 0.0,
+                tracker, alice, 1_500L, cooldownMs
+        );
+        assertEquals("deathsound:death.pool", hit1.orElse(""), "Hit right after miss must succeed");
+        assert tracker.remainingCooldownMs(alice, 1_500L, cooldownMs) == 10_000L : "Play must acquire cooldown";
+
+        // t=5000: within cooldown, chance hits -> blocked by cooldown and timer must NOT reset
+        Optional<String> blockedHit = DeathSoundSelector.selectSoundWithCooldown(
+                rules, pool, defaultSound, "DROWNING", null, 1.0, 0.0, 0.0,
+                tracker, alice, 5_000L, cooldownMs
+        );
+        assert blockedHit.isEmpty() : "Hit during cooldown must be blocked";
+        assert tracker.remainingCooldownMs(alice, 5_000L, cooldownMs) == 6_500L : "Blocked hit must not reset cooldown";
+
+        // t=6000: within cooldown, death rule matches -> still blocked by cooldown and timer must NOT reset
+        Optional<String> blockedRule = DeathSoundSelector.selectSoundWithCooldown(
+                rules, pool, defaultSound, "FALL", null, 0.0, 0.99, 0.0,
+                tracker, alice, 6_000L, cooldownMs
+        );
+        assert blockedRule.isEmpty() : "Rule match during cooldown must be blocked";
+        assert tracker.remainingCooldownMs(alice, 6_000L, cooldownMs) == 5_500L : "Blocked rule must not reset cooldown";
+
+        // t=7000: within cooldown, chance misses -> does not disturb active cooldown
+        Optional<String> missDuringCooldown = DeathSoundSelector.selectSoundWithCooldown(
+                rules, pool, defaultSound, "DROWNING", null, 0.5, 0.8, 0.0,
+                tracker, alice, 7_000L, cooldownMs
+        );
+        assert missDuringCooldown.isEmpty() : "Miss during cooldown returns empty";
+        assert tracker.remainingCooldownMs(alice, 7_000L, cooldownMs) == 4_500L : "Miss during cooldown must not change remaining time";
+
+        // t=11500: exact expiry (1500 + 10000) -> rule match succeeds and starts new cooldown
+        Optional<String> ruleAfterExpiry = DeathSoundSelector.selectSoundWithCooldown(
+                rules, pool, defaultSound, "FALL", null, 0.0, 0.99, 0.0,
+                tracker, alice, 11_500L, cooldownMs
+        );
+        assertEquals("deathsound:death.fall", ruleAfterExpiry.orElse(""), "Rule match after cooldown expiry must succeed");
+        assert tracker.remainingCooldownMs(alice, 11_500L, cooldownMs) == 10_000L : "Rule playback must acquire cooldown";
+
+        // Other player is independent
+        Optional<String> bobHit = DeathSoundSelector.selectSoundWithCooldown(
+                rules, pool, defaultSound, "DROWNING", null, 1.0, new Random(7L),
+                tracker, bob, 11_600L, cooldownMs
+        );
+        assertEquals("deathsound:death.pool", bobHit.orElse(""), "Other player should not share cooldown");
+    }
+
+    private static void testConfigLoadingChanceAndPool() {
+        // 1. Load bundled default config.yml (clear fallback-sound to avoid Bukkit Registry bootstrap in unit tests)
+        YamlConfiguration bundled = loadBundledConfig();
+        bundled.set("fallback-sound", "");
+        WarningCapture capture0 = new WarningCapture();
+        DeathSoundConfig defaultCfg = DeathSoundConfig.load(bundled, capture0.logger);
+        assertDoubleApprox(1.0, defaultCfg.chance(), "bundled default chance");
+        assert defaultCfg.pool().size() == 1 : "bundled default pool should have 1 entry";
+        assertEquals("deathsound:death.default", defaultCfg.pool().get(0).sound(), "bundled default pool sound");
+        assertDoubleApprox(1.0, defaultCfg.pool().get(0).weight(), "bundled default pool weight");
+        assert capture0.warnings.isEmpty() : "bundled default config should emit no warnings: " + capture0.warnings;
+
+        // 2. Omitted chance & pool -> chance=1.0, empty pool (falls back to default-sound)
+        YamlConfiguration minimal = new YamlConfiguration();
+        minimal.set("fallback-sound", "");
+        minimal.set("default-sound", "deathsound:death.custom_default");
+        WarningCapture capture1 = new WarningCapture();
+        DeathSoundConfig minimalCfg = DeathSoundConfig.load(minimal, capture1.logger);
+        assertDoubleApprox(1.0, minimalCfg.chance(), "omitted chance defaults to 1.0");
+        assert minimalCfg.pool().isEmpty() : "omitted pool is empty";
+        assertEquals(
+                "deathsound:death.custom_default",
+                DeathSoundSelector.selectFromPool(minimalCfg.pool(), minimalCfg.defaultSound(), 0.5),
+                "empty pool falls back to default-sound"
+        );
+        assert capture1.warnings.isEmpty() : "omitted chance/pool should not warn";
+
+        // 3. Chance clamping with warnings
+        YamlConfiguration lowChance = new YamlConfiguration();
+        lowChance.set("fallback-sound", "");
+        lowChance.set("chance", -0.25);
+        WarningCapture captureLow = new WarningCapture();
+        DeathSoundConfig lowCfg = DeathSoundConfig.load(lowChance, captureLow.logger);
+        assertDoubleApprox(0.0, lowCfg.chance(), "negative chance clamped to 0.0");
+        assert !captureLow.warnings.isEmpty() : "negative chance should warn";
+
+        YamlConfiguration highChance = new YamlConfiguration();
+        highChance.set("fallback-sound", "");
+        highChance.set("chance", 1.75);
+        WarningCapture captureHigh = new WarningCapture();
+        DeathSoundConfig highCfg = DeathSoundConfig.load(highChance, captureHigh.logger);
+        assertDoubleApprox(1.0, highCfg.chance(), ">1 chance clamped to 1.0");
+        assert !captureHigh.warnings.isEmpty() : ">1 chance should warn";
+
+        // 4. Mixed valid & invalid pool entries -> invalid ignored with warnings
+        YamlConfiguration mixedYaml = loadYaml("""
+                fallback-sound: ""
+                default-sound: "deathsound:death.fallback_default"
+                chance: 0.75
+                pool:
+                  - sound: "deathsound:death.one"
+                    weight: 2
+                  - sound: ""
+                    weight: 5
+                  - sound: "   "
+                    weight: 3
+                  - sound: "deathsound:death.zero"
+                    weight: 0
+                  - sound: "deathsound:death.negative"
+                    weight: -1.5
+                  - sound: "deathsound:death.badweight"
+                    weight: "not-a-number"
+                  - sound: "deathsound:death.two"
+                    weight: 4.5
+                """);
+        WarningCapture captureMixed = new WarningCapture();
+        DeathSoundConfig mixedCfg = DeathSoundConfig.load(mixedYaml, captureMixed.logger);
+        assertDoubleApprox(0.75, mixedCfg.chance(), "mixed chance 0.75");
+        assert mixedCfg.pool().size() == 2 : "expected 2 valid pool entries, got " + mixedCfg.pool().size();
+        assertEquals("deathsound:death.one", mixedCfg.pool().get(0).sound(), "mixed entry 0 sound");
+        assertDoubleApprox(2.0, mixedCfg.pool().get(0).weight(), "mixed entry 0 weight");
+        assertEquals("deathsound:death.two", mixedCfg.pool().get(1).sound(), "mixed entry 1 sound");
+        assertDoubleApprox(4.5, mixedCfg.pool().get(1).weight(), "mixed entry 1 weight");
+        assert captureMixed.warnings.size() == 5 : "expected 5 warnings for 5 invalid pool entries, got " + captureMixed.warnings.size();
+
+        // 5. All-invalid pool -> warns and falls back to default-sound
+        YamlConfiguration allInvalidYaml = loadYaml("""
+                fallback-sound: ""
+                default-sound: "deathsound:death.safe_default"
+                pool:
+                  - sound: ""
+                    weight: 1
+                  - sound: "deathsound:death.nope"
+                    weight: 0
+                  - sound: "deathsound:death.neg"
+                    weight: -2
+                """);
+        WarningCapture captureInvalid = new WarningCapture();
+        DeathSoundConfig invalidCfg = DeathSoundConfig.load(allInvalidYaml, captureInvalid.logger);
+        assert invalidCfg.pool().isEmpty() : "all-invalid pool should parse to empty list";
+        assert captureInvalid.warnings.size() >= 4 : "all-invalid pool should warn per entry + fallback";
+        assertEquals(
+                "deathsound:death.safe_default",
+                DeathSoundSelector.selectSound(
+                        invalidCfg.rules(),
+                        invalidCfg.pool(),
+                        invalidCfg.defaultSound(),
+                        "DROWNING",
+                        null,
+                        invalidCfg.chance(),
+                        0.0,
+                        0.5
+                ).orElse(""),
+                "all-invalid pool must fall back to default-sound"
+        );
+    }
+
+    private static YamlConfiguration loadBundledConfig() {
+        InputStream stream = DeathSoundConfig.class.getClassLoader().getResourceAsStream("config.yml");
+        assert stream != null : "Bundled config.yml should be on test runtime classpath";
+        try (InputStreamReader reader = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
+            return YamlConfiguration.loadConfiguration(reader);
+        } catch (Exception ex) {
+            throw new AssertionError("Failed to load bundled config.yml", ex);
+        }
+    }
+
+    private static YamlConfiguration loadYaml(String yamlText) {
+        YamlConfiguration cfg = new YamlConfiguration();
+        try {
+            cfg.loadFromString(yamlText);
+        } catch (Exception ex) {
+            throw new AssertionError("Failed to parse test YAML", ex);
+        }
+        return cfg;
+    }
+
+    private static final class WarningCapture {
+        final Logger logger;
+        final List<String> warnings = new ArrayList<>();
+
+        WarningCapture() {
+            this.logger = Logger.getAnonymousLogger();
+            this.logger.setUseParentHandlers(false);
+            this.logger.addHandler(new Handler() {
+                @Override
+                public void publish(LogRecord record) {
+                    if (record != null && record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                        warnings.add(record.getMessage());
+                    }
+                }
+
+                @Override
+                public void flush() {
+                }
+
+                @Override
+                public void close() {
+                }
+            });
+        }
+    }
+
     private static void assertApprox(float expected, float actual, String message) {
         assert Math.abs(expected - actual) <= EPS
+                : message + ": expected=" + expected + ", actual=" + actual;
+    }
+
+    private static void assertDoubleApprox(double expected, double actual, String message) {
+        assert Math.abs(expected - actual) <= DOUBLE_EPS
                 : message + ": expected=" + expected + ", actual=" + actual;
     }
 

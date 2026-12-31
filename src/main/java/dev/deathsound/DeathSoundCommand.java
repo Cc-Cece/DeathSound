@@ -61,6 +61,8 @@ public final class DeathSoundCommand implements CommandExecutor, TabCompleter {
                 "DeathSound 配置已重新加载："
                         + " 启用=" + (cfg.enabled() ? "是" : "否")
                         + "，默认音效=" + cfg.defaultSound()
+                        + "，触发概率=" + cfg.chance()
+                        + "，随机池=" + cfg.pool().size() + "首"
                         + "，兜底=" + fallbackLabel
                         + "，半径=" + cfg.radius()
                         + "，冷却=" + cfg.cooldownSeconds() + "s"

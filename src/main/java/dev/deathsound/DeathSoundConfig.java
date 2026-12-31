@@ -26,9 +26,12 @@ public final class DeathSoundConfig {
     public static final String DEFAULT_SOUND_KEY = "deathsound:death.default";
     public static final String DEFAULT_FALLBACK_SOUND = "BLOCK_BELL_USE";
     public static final String DEFAULT_PROMPT = "本服务器启用了 DeathSound 死亡音效资源包，请接受以获得完整音效体验。";
+    public static final double DEFAULT_CHANCE = 1.0;
 
     private final boolean enabled;
     private final String defaultSound;
+    private final double chance;
+    private final List<SoundPoolEntry> pool;
     private final String fallbackSoundRaw;
     private final Sound fallbackSound;
     private final String fallbackSoundLabel;
@@ -51,6 +54,8 @@ public final class DeathSoundConfig {
     private DeathSoundConfig(
             boolean enabled,
             String defaultSound,
+            double chance,
+            List<SoundPoolEntry> pool,
             String fallbackSoundRaw,
             Sound fallbackSound,
             String fallbackSoundLabel,
@@ -71,6 +76,8 @@ public final class DeathSoundConfig {
     ) {
         this.enabled = enabled;
         this.defaultSound = defaultSound;
+        this.chance = chance;
+        this.pool = Collections.unmodifiableList(pool);
         this.fallbackSoundRaw = fallbackSoundRaw;
         this.fallbackSound = fallbackSound;
         this.fallbackSoundLabel = fallbackSoundLabel;
@@ -100,6 +107,9 @@ public final class DeathSoundConfig {
         } else {
             defaultSound = defaultSound.trim();
         }
+
+        double chance = loadChance(cfg, logger);
+        List<SoundPoolEntry> pool = loadPool(cfg, logger);
 
         String fallbackRaw = cfg.getString("fallback-sound", DEFAULT_FALLBACK_SOUND);
         fallbackRaw = fallbackRaw == null ? "" : fallbackRaw.trim();
@@ -141,6 +151,8 @@ public final class DeathSoundConfig {
         return new DeathSoundConfig(
                 enabled,
                 defaultSound,
+                chance,
+                pool,
                 fallbackRaw,
                 fallbackSound,
                 fallbackSoundLabel,
@@ -159,6 +171,104 @@ public final class DeathSoundConfig {
                 rpPrompt,
                 rules
         );
+    }
+
+    private static double loadChance(FileConfiguration cfg, Logger logger) {
+        if (!cfg.contains("chance")) {
+            return DEFAULT_CHANCE;
+        }
+        Object rawObj = cfg.get("chance");
+        if (rawObj == null) {
+            return DEFAULT_CHANCE;
+        }
+        double raw;
+        if (rawObj instanceof Number number) {
+            raw = number.doubleValue();
+        } else {
+            try {
+                raw = Double.parseDouble(String.valueOf(rawObj).trim());
+            } catch (NumberFormatException ex) {
+                logger.warning("chance 配置 '" + rawObj + "' 不是有效数字，已回退为默认值 " + DEFAULT_CHANCE + "。");
+                return DEFAULT_CHANCE;
+            }
+        }
+        if (Double.isNaN(raw)) {
+            logger.warning("chance 配置为 NaN，已回退为默认值 " + DEFAULT_CHANCE + "。");
+            return DEFAULT_CHANCE;
+        }
+        double clamped = DeathSoundSelector.clampChance(raw);
+        if (raw < 0.0 || raw > 1.0) {
+            logger.warning("chance 配置值 " + raw + " 超出 [0.0, 1.0] 范围，已钳制为 " + clamped + "。");
+        }
+        return clamped;
+    }
+
+    private static List<SoundPoolEntry> loadPool(FileConfiguration cfg, Logger logger) {
+        if (!cfg.contains("pool")) {
+            return List.of();
+        }
+        if (!cfg.isList("pool")) {
+            Object raw = cfg.get("pool");
+            if (raw != null) {
+                logger.warning("pool 配置格式无效（应为列表），将回退使用 default-sound。");
+            }
+            return List.of();
+        }
+        List<?> rawList = cfg.getList("pool");
+        if (rawList == null || rawList.isEmpty()) {
+            return List.of();
+        }
+
+        List<SoundPoolEntry> parsed = new ArrayList<>(rawList.size());
+        int index = 0;
+        for (Object item : rawList) {
+            index++;
+            if (!(item instanceof Map<?, ?> map)) {
+                logger.warning("pool 第 " + index + " 项格式无效（应包含 sound 与 weight），已忽略。");
+                continue;
+            }
+
+            String sound = readString(map, "sound");
+            if (sound == null || sound.isBlank()) {
+                logger.warning("pool 第 " + index + " 项 sound 为空，已忽略。");
+                continue;
+            }
+
+            double weight;
+            if (!map.containsKey("weight")) {
+                weight = 1.0;
+            } else {
+                Object rawWeight = map.get("weight");
+                Double parsedWeight = parseDouble(rawWeight);
+                if (parsedWeight == null || !Double.isFinite(parsedWeight) || parsedWeight <= 0.0) {
+                    logger.warning("pool 第 " + index + " 项（sound=" + sound.trim()
+                            + "）的 weight=" + rawWeight + " 无效（必须大于 0），已忽略。");
+                    continue;
+                }
+                weight = parsedWeight;
+            }
+
+            parsed.add(SoundPoolEntry.of(sound, weight));
+        }
+
+        if (parsed.isEmpty()) {
+            logger.warning("pool 中没有有效条目，将回退使用 default-sound。");
+        }
+        return parsed;
+    }
+
+    private static Double parseDouble(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        try {
+            return Double.parseDouble(String.valueOf(value).trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
     }
 
     private static List<DeathRule> loadRules(FileConfiguration cfg, Logger logger) {
@@ -275,6 +385,14 @@ public final class DeathSoundConfig {
 
     public String defaultSound() {
         return defaultSound;
+    }
+
+    public double chance() {
+        return chance;
+    }
+
+    public List<SoundPoolEntry> pool() {
+        return pool;
     }
 
     public String fallbackSoundRaw() {

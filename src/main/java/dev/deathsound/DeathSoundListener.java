@@ -22,8 +22,13 @@ import org.bukkit.event.player.PlayerResourcePackStatusEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
+import java.util.random.RandomGenerator;
 
 /**
  * Handles death playback, resource pack distribution/status tracking, and optional stop-on-respawn.
@@ -33,6 +38,7 @@ public final class DeathSoundListener implements Listener {
     private final DeathSoundPlugin plugin;
     private final CooldownTracker cooldownTracker;
     private final ResourcePackTracker resourcePackTracker;
+    private final Supplier<RandomGenerator> randomSupplier;
     private final Map<UUID, ActiveSound> activeSounds = new ConcurrentHashMap<>();
 
     public DeathSoundListener(
@@ -40,9 +46,19 @@ public final class DeathSoundListener implements Listener {
             CooldownTracker cooldownTracker,
             ResourcePackTracker resourcePackTracker
     ) {
+        this(plugin, cooldownTracker, resourcePackTracker, ThreadLocalRandom::current);
+    }
+
+    DeathSoundListener(
+            DeathSoundPlugin plugin,
+            CooldownTracker cooldownTracker,
+            ResourcePackTracker resourcePackTracker,
+            Supplier<RandomGenerator> randomSupplier
+    ) {
         this.plugin = plugin;
         this.cooldownTracker = cooldownTracker;
         this.resourcePackTracker = resourcePackTracker;
+        this.randomSupplier = Objects.requireNonNull(randomSupplier, "randomSupplier");
     }
 
     @EventHandler(priority = EventPriority.NORMAL)
@@ -94,21 +110,29 @@ public final class DeathSoundListener implements Listener {
         }
 
         Player victim = event.getPlayer();
-        long nowMs = System.currentTimeMillis();
-        cooldownTracker.pruneExpired(nowMs, config.cooldownMs());
-        if (!cooldownTracker.tryAcquire(victim.getUniqueId(), nowMs, config.cooldownMs())) {
-            return;
-        }
-
         EntityDamageEvent lastDamage = victim.getLastDamageCause();
         String cause = lastDamage != null ? lastDamage.getCause().name() : null;
         String killerType = resolveKillerType(victim, lastDamage);
-        String matchedSoundKey = DeathRuleMatcher.resolveSound(
+
+        // Decide whether and what to play BEFORE acquiring cooldown so chance misses do not consume cooldown.
+        long nowMs = System.currentTimeMillis();
+        Optional<String> selectedSound = DeathSoundSelector.selectSoundWithCooldown(
                 config.rules(),
+                config.pool(),
                 config.defaultSound(),
                 cause,
-                killerType
+                killerType,
+                config.chance(),
+                randomSupplier.get(),
+                cooldownTracker,
+                victim.getUniqueId(),
+                nowMs,
+                config.cooldownMs()
         );
+        if (selectedSound.isEmpty()) {
+            return;
+        }
+        String matchedSoundKey = selectedSound.get();
 
         Location deathLocation = victim.getLocation();
         World world = deathLocation.getWorld();

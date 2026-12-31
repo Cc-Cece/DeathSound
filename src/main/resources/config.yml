@@ -5,7 +5,27 @@
 enabled: true
 
 # 默认自定义死亡音效键（由配套资源包 sounds.json 提供）
+# 当 pool 为空或所有条目无效时回退到此音效；/ds test 也试播此音效
 default-sound: "deathsound:death.default"
+
+# 触发概率（范围 0.0 ~ 1.0，默认 1.0 必定触发，超界自动钳制到 0.0 ~ 1.0）
+# 仅在未命中死因规则 rules 时生效：掷 [0.0, 1.0) 随机数，roll >= chance 则不播放
+# 注意：概率未命中不会消耗玩家的冷却时间；命中死因规则时会直接跳过概率判定
+chance: 1.0
+
+# 随机死亡音效池（未命中死因规则且命中 chance 概率后，按 weight 权重随机选取一首）
+# - sound:  自定义音效键（为空条目将被忽略并输出警告）
+# - weight: 权重数值（必须 > 0；<= 0 或无效数值条目将被忽略并输出警告）
+# 若 pool 为空或全部条目无效，将自动回退使用 default-sound
+pool:
+  - sound: "deathsound:death.default"
+    weight: 1
+# 多曲目加权随机示例：
+# pool:
+#   - sound: "deathsound:death.default"
+#     weight: 5
+#   - sound: "deathsound:death.rare"
+#     weight: 1
 
 # 无资源包（未接受、拒绝、下载失败或未下发资源包）时的原版兜底音效
 # 支持枚举名（如 BLOCK_BELL_USE）或命名空间键（如 minecraft:block.bell.use）
@@ -33,6 +53,7 @@ attenuation:
   min-volume: 0.05
 
 # 同一玩家触发冷却（单位：秒，冷却内再次死亡不播放；设为 0 关闭冷却）
+# 先判定规则与概率，仅决定实际播放时才占用冷却（概率未命中不消耗冷却）
 cooldown-seconds: 10.0
 
 # 玩家复活时是否停止正在播放的死亡音效（默认 false 不停播，播完为止；设为 true 复活即停播）
@@ -49,7 +70,7 @@ resource-pack:
   # 弹出资源包确认窗口时显示的提示文本
   prompt: "本服务器启用了 DeathSound 死亡音效资源包，请接受以获得完整音效体验。"
 
-# 死因规则预留（特定规则优先于 default-sound；第一版默认不启用任何规则）
+# 死因规则预留（特定规则优先于 chance 与 pool：命中规则时跳过概率与随机，直接播放规则音效；默认不启用任何规则）
 # 匹配优先级：priority 数值越大越优先 > 条件更具体（同时限定 cause 与 killer-type）> 列表靠前
 # 字段说明：
 #   cause:       EntityDamageEvent.DamageCause 名称（如 FALL、LAVA、VOID、ENTITY_ATTACK、PROJECTILE），省略或 "*" 表示任意死因

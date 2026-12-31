@@ -32,6 +32,8 @@ public final class DeathSoundPlugin extends JavaPlugin {
         }
 
         getLogger().info("DeathSound 已启用（默认音效=" + pluginConfig.defaultSound()
+                + "，触发概率=" + pluginConfig.chance()
+                + "，随机池=" + pluginConfig.pool().size() + "首"
                 + "，半径=" + pluginConfig.radius()
                 + "，冷却=" + pluginConfig.cooldownSeconds() + "s"
                 + "，规则数=" + pluginConfig.rules().size() + "）。");
