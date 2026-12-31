@@ -2,12 +2,12 @@ name: DeathSound
 version: '${version}'
 main: dev.deathsound.DeathSoundPlugin
 api-version: '26.1'
-description: 玩家死亡时自动播放自定义音乐或音效，死者与死亡点半径内玩家均可听到，支持距离衰减、冷却、兜底音效、资源包下发与死因规则匹配。
+description: 玩家死亡时自动播放自定义音乐或音效，死者与死亡点半径内玩家均可听到，支持距离衰减、冷却、兜底音效、资源包下发、死因规则匹配与 /ds test dance 强制跳舞测试。
 
 commands:
   ds:
-    description: 管理 DeathSound 插件配置并试播死亡音效。
-    usage: "/<command> <reload|test [玩家]>"
+    description: 管理 DeathSound 插件配置，模拟完整死亡播音并可选触发强制跳舞测试。
+    usage: "/<command> <reload|test [玩家] [dance]|test dance>"
     permission: deathsound.admin
     aliases: [deathsound]
 

@@ -13,6 +13,7 @@ public final class DeathSoundPlugin extends JavaPlugin {
     private final ResourcePackTracker resourcePackTracker = new ResourcePackTracker();
     private volatile DeathSoundConfig pluginConfig;
     private DeathSoundListener listener;
+    private DanceManager danceManager;
 
     @Override
     public void onEnable() {
@@ -20,11 +21,13 @@ public final class DeathSoundPlugin extends JavaPlugin {
         reloadPluginConfig();
 
         this.listener = new DeathSoundListener(this, cooldownTracker, resourcePackTracker);
+        this.danceManager = new DanceManager(this);
         getServer().getPluginManager().registerEvents(listener, this);
+        getServer().getPluginManager().registerEvents(danceManager, this);
 
         PluginCommand dsCommand = getCommand("ds");
         if (dsCommand != null) {
-            DeathSoundCommand executor = new DeathSoundCommand(this, listener);
+            DeathSoundCommand executor = new DeathSoundCommand(this, listener, danceManager);
             dsCommand.setExecutor(executor);
             dsCommand.setTabCompleter(executor);
         } else {
@@ -42,11 +45,16 @@ public final class DeathSoundPlugin extends JavaPlugin {
                 + "，半径=" + pluginConfig.radius()
                 + "，冷却=" + pluginConfig.cooldownSeconds() + "s"
                 + "，复活停播=" + (pluginConfig.stopOnRespawn() ? "是" : "否")
+                + "，跳舞=" + pluginConfig.danceDurationSeconds() + "s/半径" + pluginConfig.danceRadius()
+                + "/无敌=" + (pluginConfig.danceInvulnerable() ? "是" : "否")
                 + "，规则数=" + pluginConfig.rules().size() + "）。");
     }
 
     @Override
     public void onDisable() {
+        if (danceManager != null) {
+            danceManager.restoreAll();
+        }
         if (listener != null) {
             listener.clearRuntimeState();
         }

@@ -1,6 +1,7 @@
 package dev.deathsound;
 
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.EntityType;
 import org.bukkit.event.player.PlayerResourcePackStatusEvent;
 
 import java.io.InputStream;
@@ -39,6 +40,10 @@ public final class DeathSoundLogicTest {
         testConfigLoadingChanceAndPool();
         testPlaybackModeRoutingAndVictimKeyDerivation();
         testConfigLoadingVictimSoundSuffix();
+        testDanceMotion();
+        testDanceEligibility();
+        testTestCommandArgsAndTabComplete();
+        testConfigLoadingDanceSettings();
         System.out.println("All DeathSound logic tests passed!");
     }
 
@@ -740,6 +745,281 @@ public final class DeathSoundLogicTest {
                 "empty suffix keeps base key for victim"
         );
         assert emptyCapture.warnings.isEmpty() : "empty victim-sound-suffix should emit no warnings: " + emptyCapture.warnings;
+    }
+
+    private static void testDanceMotion() {
+        // Duration seconds -> ticks
+        assert DanceMotion.secondsToTicks(14.0) == 280L : "14.0s should be 280 ticks";
+        assert DanceMotion.secondsToTicks(0.5) == 10L : "0.5s should be 10 ticks";
+        assert DanceMotion.secondsToTicks(0.01) == 1L : "tiny positive duration clamps to 1 tick";
+        assert DanceMotion.secondsToTicks(0.0) == 0L : "0.0s should be 0 ticks";
+        assert DanceMotion.secondsToTicks(-3.0) == 0L : "negative duration should be 0 ticks";
+        assert DanceMotion.secondsToTicks(Double.NaN) == 0L : "NaN duration should be 0 ticks";
+        assert DanceMotion.secondsToTicks(Double.POSITIVE_INFINITY) == 0L : "infinite duration should be 0 ticks";
+
+        // Bounce height curve
+        assertDoubleApprox(0.0, DanceMotion.bounceOffset(0), "bounce at tick 0 is 0");
+        assertDoubleApprox(0.0, DanceMotion.bounceOffset(-5), "negative tick clamped to 0");
+        assertDoubleApprox(
+                DanceMotion.MAX_BOUNCE_HEIGHT,
+                DanceMotion.bounceOffset(DanceMotion.BOUNCE_PERIOD_TICKS / 2),
+                "bounce peaks at half period"
+        );
+        assertDoubleApprox(
+                0.0,
+                DanceMotion.bounceOffset(DanceMotion.BOUNCE_PERIOD_TICKS),
+                "bounce returns to 0 at full period"
+        );
+        assertDoubleApprox(
+                DanceMotion.MAX_BOUNCE_HEIGHT,
+                DanceMotion.bounceOffset(DanceMotion.BOUNCE_PERIOD_TICKS + DanceMotion.BOUNCE_PERIOD_TICKS / 2),
+                "bounce repeats periodically"
+        );
+        for (long t = 0; t < 300; t++) {
+            double offset = DanceMotion.bounceOffset(t);
+            assert offset >= 0.0 && offset <= DanceMotion.MAX_BOUNCE_HEIGHT + DOUBLE_EPS
+                    : "bounce out of range at tick " + t + ": " + offset;
+        }
+
+        // Yaw normalization to [-180, 180)
+        assertApprox(0.0f, DanceMotion.normalizeYaw(0.0f), "yaw 0");
+        assertApprox(0.0f, DanceMotion.normalizeYaw(360.0f), "yaw 360 -> 0");
+        assertApprox(0.0f, DanceMotion.normalizeYaw(-360.0f), "yaw -360 -> 0");
+        assertApprox(-180.0f, DanceMotion.normalizeYaw(180.0f), "yaw 180 -> -180");
+        assertApprox(-180.0f, DanceMotion.normalizeYaw(-180.0f), "yaw -180 -> -180");
+        assertApprox(-180.0f, DanceMotion.normalizeYaw(540.0f), "yaw 540 -> -180");
+        assertApprox(90.0f, DanceMotion.normalizeYaw(-270.0f), "yaw -270 -> 90");
+        assertApprox(0.0f, DanceMotion.normalizeYaw(Float.NaN), "NaN yaw -> 0");
+
+        // Continuous spin yaw progression
+        assertApprox(30.0f, DanceMotion.rotationYaw(30.0f, 0), "tick 0 preserves base yaw");
+        assertApprox(
+                DanceMotion.normalizeYaw(30.0f + DanceMotion.YAW_DEGREES_PER_TICK),
+                DanceMotion.rotationYaw(30.0f, 1),
+                "tick 1 advances by YAW_DEGREES_PER_TICK"
+        );
+        long fullSpinTicks = Math.round(360.0 / DanceMotion.YAW_DEGREES_PER_TICK);
+        assertApprox(30.0f, DanceMotion.rotationYaw(30.0f, fullSpinTicks), "full 360 spin returns to base yaw");
+        for (long t = 0; t < 300; t++) {
+            float yaw = DanceMotion.rotationYaw(175.0f, t);
+            assert yaw >= -180.0f && yaw < 180.0f : "yaw out of [-180, 180) at tick " + t + ": " + yaw;
+        }
+
+        // Head-nod pitch & clamping [-90, 90]
+        assertApprox(10.0f, DanceMotion.nodPitch(10.0f, 0), "tick 0 preserves base pitch");
+        assertApprox(10.0f, DanceMotion.nodPitch(10.0f, DanceMotion.NOD_PERIOD_TICKS / 2), "half period returns to base pitch");
+        assertApprox(10.0f, DanceMotion.nodPitch(10.0f, DanceMotion.NOD_PERIOD_TICKS), "full period returns to base pitch");
+        assert DanceMotion.nodPitch(0.0f, 2) > 0.0f : "first half of nod tilts positively";
+        assert DanceMotion.nodPitch(0.0f, 7) < 0.0f : "second half of nod tilts negatively";
+        for (long t = 0; t < 100; t++) {
+            float high = DanceMotion.nodPitch(85.0f, t);
+            float low = DanceMotion.nodPitch(-85.0f, t);
+            assert high >= -90.0f && high <= 90.0f : "high pitch out of bounds: " + high;
+            assert low >= -90.0f && low <= 90.0f : "low pitch out of bounds: " + low;
+        }
+        assertApprox(90.0f, DanceMotion.clampPitch(120.0f), "clamp pitch upper");
+        assertApprox(-90.0f, DanceMotion.clampPitch(-120.0f), "clamp pitch lower");
+        assertApprox(0.0f, DanceMotion.clampPitch(Float.NaN), "clamp pitch NaN");
+
+        // Player sneak toggle cadence
+        assert !DanceMotion.shouldSneak(0) : "tick 0 standing";
+        assert !DanceMotion.shouldSneak(DanceMotion.SNEAK_TOGGLE_TICKS - 1) : "last tick of first block standing";
+        assert DanceMotion.shouldSneak(DanceMotion.SNEAK_TOGGLE_TICKS) : "second block sneaking";
+        assert !DanceMotion.shouldSneak(DanceMotion.SNEAK_TOGGLE_TICKS * 2L) : "third block standing";
+
+        // Combined poseAt consistency
+        DanceMotion.DancePose pose = DanceMotion.poseAt(45.0f, -15.0f, 5L);
+        assertDoubleApprox(DanceMotion.bounceOffset(5L), pose.yOffset(), "pose yOffset");
+        assertApprox(DanceMotion.rotationYaw(45.0f, 5L), pose.yaw(), "pose yaw");
+        assertApprox(DanceMotion.nodPitch(-15.0f, 5L), pose.pitch(), "pose pitch");
+        assert pose.sneaking() == DanceMotion.shouldSneak(5L) : "pose sneaking";
+
+        // Overlap duration extension (only extends, never shortens)
+        assert DanceMotion.extendEndTick(380L, 200L, 280L) == 480L : "overlap extends end tick";
+        assert DanceMotion.extendEndTick(500L, 200L, 100L) == 500L : "shorter overlap must not shorten existing end tick";
+        assert DanceMotion.extendEndTick(380L, 200L, 0L) == 380L : "zero duration keeps existing end tick";
+        assert DanceMotion.extendEndTick(380L, 200L, -20L) == 380L : "negative duration keeps existing end tick";
+    }
+
+    private static void testDanceEligibility() {
+        // Eligible entities: player, hostile mob, villager, animal, flying, aquatic
+        assert DanceEligibility.isEligibleEntity(true, true, false, EntityType.PLAYER, false, false, false)
+                : "Player should be eligible";
+        assert DanceEligibility.isEligibleEntity(true, true, false, EntityType.ZOMBIE, false, false, false)
+                : "Hostile mob should be eligible";
+        assert DanceEligibility.isEligibleEntity(true, true, false, EntityType.VILLAGER, false, false, false)
+                : "Villager should be eligible";
+        assert DanceEligibility.isEligibleEntity(true, true, false, EntityType.COW, false, false, false)
+                : "Animal should be eligible";
+        assert DanceEligibility.isEligibleEntity(true, true, false, EntityType.PHANTOM, false, false, false)
+                : "Flying mob should be eligible";
+        assert DanceEligibility.isEligibleEntity(true, true, false, EntityType.SQUID, false, false, false)
+                : "Aquatic mob should be eligible";
+
+        // Safety exclusions
+        assert !DanceEligibility.isEligibleEntity(false, true, false, EntityType.ITEM, false, false, false)
+                : "Non-living entity must be excluded";
+        assert !DanceEligibility.isEligibleEntity(true, false, false, EntityType.ZOMBIE, false, false, false)
+                : "Invalid entity must be excluded";
+        assert !DanceEligibility.isEligibleEntity(true, true, true, EntityType.ZOMBIE, false, false, false)
+                : "Dead entity must be excluded";
+        assert !DanceEligibility.isEligibleEntity(true, true, false, null, false, false, false)
+                : "Null EntityType must be excluded";
+        assert !DanceEligibility.isEligibleEntity(true, true, false, EntityType.ARMOR_STAND, false, false, false)
+                : "Armor stand must be excluded";
+        assert !DanceEligibility.isEligibleEntity(true, true, false, EntityType.ENDER_DRAGON, false, false, false)
+                : "Ender dragon must be excluded";
+        assert !DanceEligibility.isEligibleEntity(true, true, false, EntityType.PLAYER, true, false, false)
+                : "Entity inside vehicle must be excluded";
+        assert !DanceEligibility.isEligibleEntity(true, true, false, EntityType.HORSE, false, true, false)
+                : "Entity carrying passengers must be excluded";
+        assert !DanceEligibility.isEligibleEntity(true, true, false, EntityType.VILLAGER, false, false, true)
+                : "Entity with NPC metadata must be excluded";
+
+        // Radius check
+        assert DanceEligibility.isWithinRadius(0.0, 32.0) : "distance 0 inside 32";
+        assert DanceEligibility.isWithinRadius(32.0 * 32.0, 32.0) : "exact edge inside 32";
+        assert !DanceEligibility.isWithinRadius(32.01 * 32.01, 32.0) : "outside 32";
+        assert DanceEligibility.isWithinRadius(0.0, 0.0) : "distance 0 inside radius 0";
+        assert !DanceEligibility.isWithinRadius(0.01, 0.0) : "distance > 0 outside radius 0";
+        assert !DanceEligibility.isWithinRadius(-1.0, 32.0) : "negative distance invalid";
+        assert !DanceEligibility.isWithinRadius(1.0, -5.0) : "negative radius invalid";
+        assert !DanceEligibility.isWithinRadius(Double.NaN, 32.0) : "NaN distance invalid";
+    }
+
+    private static void testTestCommandArgsAndTabComplete() {
+        // Player invocations
+        TestCommandArgs.ParseResult pSelf = TestCommandArgs.parse(new String[]{}, true);
+        assert pSelf.isOk() && pSelf.isSelfTarget() && !pSelf.dance() : "/ds test (player)";
+
+        TestCommandArgs.ParseResult pSelfDance = TestCommandArgs.parse(new String[]{"dance"}, true);
+        assert pSelfDance.isOk() && pSelfDance.isSelfTarget() && pSelfDance.dance() : "/ds test dance (player)";
+
+        TestCommandArgs.ParseResult pSelfDanceUpper = TestCommandArgs.parse(new String[]{"DANCE"}, true);
+        assert pSelfDanceUpper.isOk() && pSelfDanceUpper.isSelfTarget() && pSelfDanceUpper.dance() : "/ds test DANCE (player)";
+
+        TestCommandArgs.ParseResult pTarget = TestCommandArgs.parse(new String[]{"Alex"}, true);
+        assert pTarget.isOk() && "Alex".equals(pTarget.targetPlayerName()) && !pTarget.dance() : "/ds test Alex";
+
+        TestCommandArgs.ParseResult pTargetDance = TestCommandArgs.parse(new String[]{"Alex", "dance"}, true);
+        assert pTargetDance.isOk() && "Alex".equals(pTargetDance.targetPlayerName()) && pTargetDance.dance()
+                : "/ds test Alex dance";
+
+        TestCommandArgs.ParseResult pTargetDanceUpper = TestCommandArgs.parseFromFullArgs(
+                new String[]{"test", "Steve", "DaNcE"}, true
+        );
+        assert pTargetDanceUpper.isOk() && "Steve".equals(pTargetDanceUpper.targetPlayerName()) && pTargetDanceUpper.dance()
+                : "parseFromFullArgs /ds test Steve DaNcE";
+
+        // Console invocations
+        TestCommandArgs.ParseResult cSelf = TestCommandArgs.parse(new String[]{}, false);
+        assert cSelf.status() == TestCommandArgs.Status.CONSOLE_REQUIRES_TARGET && !cSelf.dance()
+                : "/ds test (console) requires target";
+
+        TestCommandArgs.ParseResult cSelfDance = TestCommandArgs.parse(new String[]{"dance"}, false);
+        assert cSelfDance.status() == TestCommandArgs.Status.CONSOLE_REQUIRES_TARGET && cSelfDance.dance()
+                : "/ds test dance (console) requires target";
+
+        TestCommandArgs.ParseResult cTarget = TestCommandArgs.parse(new String[]{"Alex"}, false);
+        assert cTarget.isOk() && "Alex".equals(cTarget.targetPlayerName()) && !cTarget.dance()
+                : "/ds test Alex (console)";
+
+        TestCommandArgs.ParseResult cTargetDance = TestCommandArgs.parse(new String[]{"Alex", "dance"}, false);
+        assert cTargetDance.isOk() && "Alex".equals(cTargetDance.targetPlayerName()) && cTargetDance.dance()
+                : "/ds test Alex dance (console)";
+
+        // Invalid usages
+        assert TestCommandArgs.parse(new String[]{"Alex", "other"}, true).status() == TestCommandArgs.Status.INVALID_USAGE
+                : "unexpected second arg should be INVALID_USAGE";
+        assert TestCommandArgs.parse(new String[]{"dance", "Alex"}, true).status() == TestCommandArgs.Status.INVALID_USAGE
+                : "reversed dance + player should be INVALID_USAGE";
+        assert TestCommandArgs.parse(new String[]{"dance", "dance"}, true).status() == TestCommandArgs.Status.INVALID_USAGE
+                : "duplicate dance should be INVALID_USAGE";
+        assert TestCommandArgs.parse(new String[]{"Alex", "dance", "extra"}, true).status() == TestCommandArgs.Status.INVALID_USAGE
+                : "too many args should be INVALID_USAGE";
+        assert TestCommandArgs.parse(new String[]{"   "}, true).status() == TestCommandArgs.Status.INVALID_USAGE
+                : "blank arg should be INVALID_USAGE";
+        assert TestCommandArgs.parseFromFullArgs(new String[]{"reload"}, true).status() == TestCommandArgs.Status.INVALID_USAGE
+                : "non-test subcommand should be INVALID_USAGE";
+
+        // Tab completion
+        List<String> players = List.of("Alex", "Daniel", "Steve", "dance");
+        assert List.of("reload", "test").equals(TestCommandArgs.tabComplete(new String[]{""}, players))
+                : "root tab complete";
+        assert List.of("test").equals(TestCommandArgs.tabComplete(new String[]{"t"}, players))
+                : "prefix t tab complete";
+        assert List.of("dance", "Alex", "Daniel", "Steve").equals(
+                TestCommandArgs.tabComplete(new String[]{"test", ""}, players)
+        ) : "/ds test <TAB> includes dance and deduplicated player names";
+        assert List.of("dance", "Daniel").equals(
+                TestCommandArgs.tabComplete(new String[]{"test", "d"}, players)
+        ) : "/ds test d<TAB> matches dance and Daniel";
+        assert List.of("Steve").equals(
+                TestCommandArgs.tabComplete(new String[]{"test", "st"}, players)
+        ) : "/ds test st<TAB> matches Steve";
+        assert List.of("dance").equals(
+                TestCommandArgs.tabComplete(new String[]{"test", "Alex", ""}, players)
+        ) : "/ds test Alex <TAB> suggests dance";
+        assert List.of("dance").equals(
+                TestCommandArgs.tabComplete(new String[]{"test", "Alex", "da"}, players)
+        ) : "/ds test Alex da<TAB> suggests dance";
+        assert TestCommandArgs.tabComplete(new String[]{"test", "Alex", "x"}, players).isEmpty()
+                : "/ds test Alex x<TAB> empty";
+        assert TestCommandArgs.tabComplete(new String[]{"test", "dance", ""}, players).isEmpty()
+                : "/ds test dance <TAB> empty";
+        assert TestCommandArgs.tabComplete(new String[]{"reload", ""}, players).isEmpty()
+                : "/ds reload <TAB> empty";
+    }
+
+    private static void testConfigLoadingDanceSettings() {
+        // 1. Bundled config.yml defaults
+        YamlConfiguration bundled = loadBundledConfig();
+        bundled.set("fallback-sound", "");
+        WarningCapture bundledCapture = new WarningCapture();
+        DeathSoundConfig bundledCfg = DeathSoundConfig.load(bundled, bundledCapture.logger);
+        assertDoubleApprox(14.0, bundledCfg.danceDurationSeconds(), "bundled dance.duration-seconds");
+        assertDoubleApprox(32.0, bundledCfg.danceRadius(), "bundled dance.radius");
+        assert bundledCfg.danceInvulnerable() : "bundled dance.invulnerable should default true";
+        assert bundledCapture.warnings.isEmpty() : "bundled dance config should emit no warnings: " + bundledCapture.warnings;
+
+        // 2. Omitted dance section falls back to defaults without warnings
+        YamlConfiguration minimal = new YamlConfiguration();
+        minimal.set("fallback-sound", "");
+        WarningCapture minimalCapture = new WarningCapture();
+        DeathSoundConfig minimalCfg = DeathSoundConfig.load(minimal, minimalCapture.logger);
+        assertDoubleApprox(14.0, minimalCfg.danceDurationSeconds(), "omitted dance.duration-seconds");
+        assertDoubleApprox(32.0, minimalCfg.danceRadius(), "omitted dance.radius");
+        assert minimalCfg.danceInvulnerable() : "omitted dance.invulnerable";
+        assert minimalCapture.warnings.isEmpty() : "omitted dance config should emit no warnings";
+
+        // 3. Custom valid dance settings
+        YamlConfiguration customYaml = loadYaml("""
+                fallback-sound: ""
+                dance:
+                  duration-seconds: 8.5
+                  radius: 16
+                  invulnerable: false
+                """);
+        WarningCapture customCapture = new WarningCapture();
+        DeathSoundConfig customCfg = DeathSoundConfig.load(customYaml, customCapture.logger);
+        assertDoubleApprox(8.5, customCfg.danceDurationSeconds(), "custom dance.duration-seconds");
+        assertDoubleApprox(16.0, customCfg.danceRadius(), "custom dance.radius");
+        assert !customCfg.danceInvulnerable() : "custom dance.invulnerable=false";
+        assert customCapture.warnings.isEmpty() : "valid custom dance config should emit no warnings";
+
+        // 4. Negative / invalid dance settings clamp & warn
+        YamlConfiguration badYaml = loadYaml("""
+                fallback-sound: ""
+                dance:
+                  duration-seconds: -5.0
+                  radius: "not-a-number"
+                  invulnerable: true
+                """);
+        WarningCapture badCapture = new WarningCapture();
+        DeathSoundConfig badCfg = DeathSoundConfig.load(badYaml, badCapture.logger);
+        assertDoubleApprox(0.0, badCfg.danceDurationSeconds(), "negative dance.duration-seconds clamped to 0");
+        assertDoubleApprox(32.0, badCfg.danceRadius(), "invalid dance.radius falls back to 32");
+        assert badCapture.warnings.size() == 2 : "expected 2 warnings for invalid dance config, got " + badCapture.warnings.size();
     }
 
     private static YamlConfiguration loadBundledConfig() {

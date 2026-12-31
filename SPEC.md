@@ -50,3 +50,12 @@
 - 删除复活重播：移除 VictimReplayTracker、victim-replay-* 与 victim-sound-duration-seconds 配置及相关测试；stop-on-respawn 保留，停播实际播放的 victim 键。
 - 资源包：sounds.json 新增 death.default.victim（stream true），文件 death/default_victim.ogg 为双声道（双单声道）；原 death.default 单声道保留。音效文件不入公开仓库（.gitignore）。
 - 版本 1.2.0，README/config 同步，单元测试覆盖 victim 键派生与播放模式路由。
+
+## 追加（1.3.0 /ds test 全员听 + dance 强制跳舞，用户 2026-12-31 批准先测试）
+- /ds test 模拟完整死亡：目标=死者（当前位置固定坐标双声道 victim 键），周围 radius 内玩家=旁观者（单声道衰减），与正常死亡一致。不占冷却、不掷概率，用 default-sound。命令反馈听众人数。
+- 命令形态：/ds test [玩家] [dance]，也支持 /ds test dance（自己+dance）；tab 补全含 dance 与玩家名。
+- dance 参数：音乐播放同时强制跳舞，时长 dance.duration-seconds（默认 14.0，约默认音效 13.68 秒），范围 dance.radius（默认 32）。
+- 跳舞对象：范围内所有玩家（含目标）+ 所有生物（含敌对、村民、动物、飞行/水生），强制暂停：生物关 AI、清目标；玩家与生物锚定原地上下弹跳+旋转+点头，玩家另蹲起切换；期间无敌（dance.invulnerable 默认 true）防冻结被打死；结束完整恢复 AI/重力/无敌/蹲起/位置朝向。
+- 安全排除：已死亡/无效实体、盔甲架、末影龙（传送危险）、有乘客或在载具中的实体、NPC 元数据实体。重叠触发只延长时长不覆盖原始状态。插件停用时全部恢复。
+- 配置 dance.duration-seconds / dance.radius / dance.invulnerable，中文注释。纯逻辑（弹跳高度/旋转角/命令参数解析）可测并加单元测试。
+- 版本 1.3.0，README/config/plugin.yml 同步。真实死亡暂不自动跳舞，仅 test dance 触发（用户先测试）。

@@ -134,59 +134,7 @@ public final class DeathSoundListener implements Listener {
             return;
         }
         String matchedSoundKey = selectedSound.get();
-
-        Location deathLocation = victim.getLocation();
-        World world = deathLocation.getWorld();
-        UUID victimId = victim.getUniqueId();
-
-        // Play to the victim at fixed death coordinates (ClientboundSoundPacket, not entity-bound)
-        // using the stereo victim sound key so it keeps playing across the death screen and respawn.
-        float victimVolume = AttenuationCalculator.calculateVolume(
-                0.0,
-                config.radius(),
-                config.volume(),
-                config.minVolume(),
-                config.attenuationEnabled()
-        );
-        if (victimVolume > 0.0f) {
-            playForListener(
-                    victim,
-                    deathLocation,
-                    config,
-                    matchedSoundKey,
-                    victimVolume,
-                    PlaybackMode.forDeathListener(victimId, victimId)
-            );
-        }
-
-        if (world == null || config.radius() <= 0.0) {
-            return;
-        }
-
-        for (Player nearby : world.getPlayers()) {
-            UUID nearbyId = nearby.getUniqueId();
-            if (nearbyId.equals(victimId)) {
-                continue;
-            }
-            double distance = nearby.getLocation().distance(deathLocation);
-            float volume = AttenuationCalculator.calculateVolume(
-                    distance,
-                    config.radius(),
-                    config.volume(),
-                    config.minVolume(),
-                    config.attenuationEnabled()
-            );
-            if (volume > 0.0f) {
-                playForListener(
-                        nearby,
-                        deathLocation,
-                        config,
-                        matchedSoundKey,
-                        volume,
-                        PlaybackMode.forDeathListener(victimId, nearbyId)
-                );
-            }
-        }
+        playDeathBroadcast(victim, victim.getLocation(), config, matchedSoundKey);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -209,23 +157,77 @@ public final class DeathSoundListener implements Listener {
     }
 
     /**
-     * Simulates victim playback for {@code /ds test [player]} at the target's current location
-     * using the derived victim sound key (or fallback sound when the target lacks the resource pack).
+     * Simulates a full death broadcast for {@code /ds test [player] [dance]} at the target's
+     * current location using {@code default-sound}: the target receives fixed-location stereo
+     * victim playback, and nearby players within {@code radius} receive entity-bound mono
+     * attenuated playback. Does not consume cooldown or roll probability.
      */
-    public PlayOutcome playTestSound(Player target) {
+    public BroadcastOutcome playTestSound(Player target) {
         DeathSoundConfig config = plugin.pluginConfig();
-        float volume = Math.max(0.0f, config.volume());
-        if (volume <= 0.0f) {
-            return new PlayOutcome(PlayMode.SILENT_ZERO_VOLUME, "");
-        }
-        return playForListener(
-                target,
-                target.getLocation(),
-                config,
-                config.defaultSound(),
-                volume,
-                PlaybackMode.forTest()
+        return playDeathBroadcast(target, target.getLocation(), config, config.defaultSound());
+    }
+
+    private BroadcastOutcome playDeathBroadcast(
+            Player victim,
+            Location deathLocation,
+            DeathSoundConfig config,
+            String baseSoundKey
+    ) {
+        float victimVolume = AttenuationCalculator.calculateVolume(
+                0.0,
+                config.radius(),
+                config.volume(),
+                config.minVolume(),
+                config.attenuationEnabled()
         );
+        if (victimVolume <= 0.0f) {
+            return new BroadcastOutcome(new PlayOutcome(PlayMode.SILENT_ZERO_VOLUME, ""), 0, 0);
+        }
+
+        UUID victimId = victim.getUniqueId();
+        PlayOutcome targetOutcome = playForListener(
+                victim,
+                deathLocation,
+                config,
+                baseSoundKey,
+                victimVolume,
+                PlaybackMode.forDeathListener(victimId, victimId)
+        );
+
+        int nearbyListeners = 0;
+        World world = deathLocation != null ? deathLocation.getWorld() : null;
+        if (world != null && config.radius() > 0.0) {
+            for (Player nearby : world.getPlayers()) {
+                UUID nearbyId = nearby.getUniqueId();
+                if (nearbyId.equals(victimId)) {
+                    continue;
+                }
+                double distance = nearby.getLocation().distance(deathLocation);
+                float volume = AttenuationCalculator.calculateVolume(
+                        distance,
+                        config.radius(),
+                        config.volume(),
+                        config.minVolume(),
+                        config.attenuationEnabled()
+                );
+                if (volume > 0.0f) {
+                    PlayOutcome nearbyOutcome = playForListener(
+                            nearby,
+                            deathLocation,
+                            config,
+                            baseSoundKey,
+                            volume,
+                            PlaybackMode.forDeathListener(victimId, nearbyId)
+                    );
+                    if (nearbyOutcome.heard()) {
+                        nearbyListeners++;
+                    }
+                }
+            }
+        }
+
+        int totalListeners = (targetOutcome.heard() ? 1 : 0) + nearbyListeners;
+        return new BroadcastOutcome(targetOutcome, totalListeners, nearbyListeners);
     }
 
     public void clearRuntimeState() {
@@ -310,5 +312,15 @@ public final class DeathSoundListener implements Listener {
     }
 
     public record PlayOutcome(PlayMode mode, String soundLabel) {
+        public boolean heard() {
+            return mode == PlayMode.CUSTOM || mode == PlayMode.FALLBACK;
+        }
+    }
+
+    public record BroadcastOutcome(
+            PlayOutcome targetOutcome,
+            int totalListeners,
+            int nearbyListeners
+    ) {
     }
 }

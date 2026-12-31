@@ -16,15 +16,20 @@
   - 未接受、拒绝、下载失败、加载失败或服务器暂未下发资源包的玩家（含死者本人），自动播放原版兜底音效（默认 `BLOCK_BELL_USE`；留空 `""` 则不兜底）。
 - **资源包自动下发**：支持在 `config.yml` 配置资源包 `url`、`sha1`、`required` 与提示文案，玩家进服时自动下发；`url` 留空时不下发（默认留空、仅播兜底）。
 - **死因规则优先**：支持在 `config.yml` 的 `rules` 列表中按 `cause`（`DamageCause`）、`killer-type`（`EntityType`）与 `priority` 匹配专属音效；**命中规则时跳过 `chance` 概率与 `pool` 随机，直接播放规则音效**（死者自动追加 `victim-sound-suffix`）。默认不启用任何规则，仅提供注释示例。
+- **完整死亡模拟与强制跳舞测试（`/ds test`）**：
+  - `/ds test [玩家]` 模拟一次完整死亡播音：目标玩家以死者方式在当前位置固定坐标播放 `default-sound` 的双声道 `victim` 键，周围 `radius` 格内同世界玩家以旁观者方式在自身实体播放单声道原键并按距离线性衰减；不占冷却、不掷概率，并向执行者反馈实际听众人数。
+  - 附加 `dance` 参数（`/ds test [玩家] dance` 或 `/ds test dance`）在播音同时强制 `dance.radius`（默认 `32` 格）内所有玩家（含目标）及所有活体生物（含敌对、村民、动物、飞行/水生）暂停跳舞 `dance.duration-seconds`（默认 `14.0` 秒）：生物关闭 AI 并清空目标，玩家与生物锚定原地上下弹跳 + 旋转 + 点头，玩家额外蹲起切换，期间开启无敌保护（`dance.invulnerable: true`）。
+  - **安全保障**：自动排除已死亡/无效实体、盔甲架、末影龙、有乘客或在载具中的实体、带 `NPC` 元数据的实体；重叠触发仅延长时长而不覆盖原始状态；结束、玩家离线、区块实体卸载、实体死亡或插件停用时均完整恢复 AI / 重力 / 无敌 / 蹲起 / 原始位置朝向。真实死亡暂不自动跳舞，仅通过 `test dance` 触发测试。
 
 ## 命令与权限
 
 | 命令 | 说明 | 权限 | 默认 |
 | --- | --- | --- | --- |
 | `/ds reload` | 重新加载 `config.yml` | `deathsound.admin` | OP |
-| `/ds test [玩家]` | 模拟死者，在目标玩家当前位置固定坐标试播默认音效的 `victim` 键（无资源包时固定坐标播兜底音效） | `deathsound.admin` | OP |
+| `/ds test [玩家] [dance]` | 模拟目标玩家完整死亡播音（目标固定坐标双声道 `victim` 键 + 周围 `radius` 玩家单声道衰减，反馈听众数；不占冷却、不掷概率）；附带 `dance` 同时触发范围内强制跳舞 | `deathsound.admin` | OP |
+| `/ds test dance` | 以命令执行者本人为目标模拟完整死亡播音并触发范围内强制跳舞（仅玩家可用，控制台需指定玩家名） | `deathsound.admin` | OP |
 
-命令别名：`/deathsound`。
+命令别名：`/deathsound`。Tab 补全支持 `reload`、`test`、`dance` 与在线玩家名。
 
 ## 配置说明（`config.yml`）
 
@@ -44,6 +49,9 @@
 | `attenuation.min-volume` | `0.05` | 半径边缘的最小音量（线性衰减下限） |
 | `cooldown-seconds` | `10.0` | 同一玩家触发冷却（秒，`0` 为关闭；仅决定播放时才占用冷却，概率未命中不消耗冷却） |
 | `stop-on-respawn` | `false` | 玩家复活时是否停止播放（`false` 播完为止，`true` 复活即停播实际播放的音效键，如死者 `.victim` 键） |
+| `dance.duration-seconds` | `14.0` | `/ds test ... dance` 强制跳舞持续时长（秒，约匹配默认音效 `13.68` 秒；`0` 表示不触发） |
+| `dance.radius` | `32` | `/ds test ... dance` 强制跳舞生效半径（格，同世界球形距离；`0` 仅目标本人） |
+| `dance.invulnerable` | `true` | 跳舞期间是否赋予无敌保护（防冻结被打死；结束或停用时恢复原无敌状态） |
 | `resource-pack.url` | `""` | 配套资源包直链 URL（为空不下发） |
 | `resource-pack.sha1` | `""` | 资源包 zip 的 40 位十六进制 SHA-1（可选，推荐填写） |
 | `resource-pack.required` | `false` | 是否强制要求接受资源包（NeoL 正式下发时设为 `true`） |
@@ -147,11 +155,20 @@ resourcepack/
 JAVA_HOME=~/workspace/tools/jdk-25.0.5.1+2 ./gradlew check jar
 ```
 
-- `check` 会运行 `runDeathSoundLogicTests`（使用 `-ea` 执行距离衰减、冷却、死因规则匹配、概率与加权曲池选择、播放模式路由与死者音效键派生、配置解析及资源包状态追踪单元测试）。
-- 构建产物位于 `build/libs/DeathSound-1.2.0.jar`，复制到 Paper 26.3 服务器的 `plugins/` 目录即可。
+- `check` 会运行 `runDeathSoundLogicTests`（使用 `-ea` 执行距离衰减、冷却、死因规则匹配、概率与加权曲池选择、播放模式路由与死者音效键派生、跳舞弹跳/旋转/点头/重叠延长/安全排除、`/ds test` 命令参数与 Tab 补全、配置解析及资源包状态追踪单元测试）。
+- 构建产物位于 `build/libs/DeathSound-1.3.0.jar`，复制到 Paper 26.3 服务器的 `plugins/` 目录即可。
 - 若容器或双栈网络环境下 Gradle 守护进程回环连接失败，可附带 `GRADLE_OPTS="-Djava.net.preferIPv4Stack=true"` 或 `--no-daemon` 重试；若守护进程仍异常，也可直接使用 JDK 25 `javac` 挂载本地缓存的 `paper-api-26.3*.jar` 编译源码兜底。
 
 ## 更新说明
+
+### 1.3.0
+- **`/ds test` 模拟完整死亡**：改为与真实死亡一致的全员广播逻辑——目标玩家作为死者在其当前位置固定坐标播放 `default-sound` 的双声道 `victim` 键，周围 `radius` 格内同世界玩家作为旁观者在自身实体播放单声道原键并按距离线性衰减；不消耗冷却、不掷概率，并向执行者反馈总听众数与周围听众数。
+- **新增 `dance` 强制跳舞测试**：
+  - 命令扩展为 `/ds test [玩家] [dance]` 与 `/ds test dance`，Tab 补全支持 `dance` 与在线玩家名。
+  - 触发后在 `dance.radius`（默认 `32` 格）内捕获所有玩家（含目标）与所有活体生物（含敌对、村民、动物、飞行/水生），持续 `dance.duration-seconds`（默认 `14.0` 秒）：生物关 AI 并清目标，玩家与生物锚定原地上下弹跳 + 旋转 + 点头，玩家额外蹲起切换，期间开启无敌（`dance.invulnerable: true`）。
+  - 安全排除已死亡/无效实体、盔甲架、末影龙、载具/乘客实体与带 `NPC` 元数据的实体；重叠触发仅延长时长而不覆盖原始状态；结束、玩家离线、区块实体卸载、实体死亡及插件停用时完整恢复 AI / 重力 / 无敌 / 蹲起 / 原始位置朝向。
+  - 真实死亡暂不自动跳舞，仅通过 `test dance` 触发测试。
+- **配置与单元测试同步**：`config.yml` 新增 `dance.duration-seconds`、`dance.radius`、`dance.invulnerable` 及中文注释；新增纯逻辑类 `DanceMotion`、`DanceEligibility`、`TestCommandArgs` 并在 `DeathSoundLogicTest` 补充完整单元测试。
 
 ### 1.2.0
 - **根因修正**：`Adventure Sound.Emitter.self()` 在 Paper 底层会转换为 `ClientboundSoundEntityPacket`，声音仍绑定在死者实体上；死亡动画约 20 tick 后尸体实体移除，导致客户端立即中断死者声音，而周围玩家绑定在各自存活实体上故可正常播完。

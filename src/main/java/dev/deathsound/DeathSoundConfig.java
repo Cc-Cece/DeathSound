@@ -28,6 +28,9 @@ public final class DeathSoundConfig {
     public static final String DEFAULT_FALLBACK_SOUND = "BLOCK_BELL_USE";
     public static final String DEFAULT_PROMPT = "本服务器启用了 DeathSound 死亡音效资源包，请接受以获得完整音效体验。";
     public static final double DEFAULT_CHANCE = 1.0;
+    public static final double DEFAULT_DANCE_DURATION_SECONDS = 14.0;
+    public static final double DEFAULT_DANCE_RADIUS = 32.0;
+    public static final boolean DEFAULT_DANCE_INVULNERABLE = true;
 
     private final boolean enabled;
     private final String defaultSound;
@@ -46,6 +49,9 @@ public final class DeathSoundConfig {
     private final double cooldownSeconds;
     private final long cooldownMs;
     private final boolean stopOnRespawn;
+    private final double danceDurationSeconds;
+    private final double danceRadius;
+    private final boolean danceInvulnerable;
     private final String resourcePackUrl;
     private final byte[] resourcePackSha1;
     private final UUID resourcePackUuid;
@@ -70,6 +76,9 @@ public final class DeathSoundConfig {
             float minVolume,
             double cooldownSeconds,
             boolean stopOnRespawn,
+            double danceDurationSeconds,
+            double danceRadius,
+            boolean danceInvulnerable,
             String resourcePackUrl,
             byte[] resourcePackSha1,
             UUID resourcePackUuid,
@@ -94,6 +103,9 @@ public final class DeathSoundConfig {
         this.cooldownSeconds = cooldownSeconds;
         this.cooldownMs = Math.max(0L, Math.round(cooldownSeconds * 1000.0));
         this.stopOnRespawn = stopOnRespawn;
+        this.danceDurationSeconds = danceDurationSeconds;
+        this.danceRadius = danceRadius;
+        this.danceInvulnerable = danceInvulnerable;
         this.resourcePackUrl = resourcePackUrl;
         this.resourcePackSha1 = resourcePackSha1;
         this.resourcePackUuid = resourcePackUuid;
@@ -135,6 +147,14 @@ public final class DeathSoundConfig {
         double cooldownSeconds = Math.max(0.0, cfg.getDouble("cooldown-seconds", 10.0));
         boolean stopOnRespawn = cfg.getBoolean("stop-on-respawn", false);
 
+        double danceDurationSeconds = loadNonNegativeDouble(
+                cfg, "dance.duration-seconds", DEFAULT_DANCE_DURATION_SECONDS, logger
+        );
+        double danceRadius = loadNonNegativeDouble(
+                cfg, "dance.radius", DEFAULT_DANCE_RADIUS, logger
+        );
+        boolean danceInvulnerable = cfg.getBoolean("dance.invulnerable", DEFAULT_DANCE_INVULNERABLE);
+
         String rpUrl = cfg.getString("resource-pack.url", "");
         rpUrl = rpUrl == null ? "" : rpUrl.trim();
         UUID rpUuid = ResourcePackTracker.packUuidForUrl(rpUrl);
@@ -172,6 +192,9 @@ public final class DeathSoundConfig {
                 minVolume,
                 cooldownSeconds,
                 stopOnRespawn,
+                danceDurationSeconds,
+                danceRadius,
+                danceInvulnerable,
                 rpUrl,
                 rpSha1,
                 rpUuid,
@@ -209,6 +232,31 @@ public final class DeathSoundConfig {
             logger.warning("chance 配置值 " + raw + " 超出 [0.0, 1.0] 范围，已钳制为 " + clamped + "。");
         }
         return clamped;
+    }
+
+    private static double loadNonNegativeDouble(
+            FileConfiguration cfg,
+            String path,
+            double defaultValue,
+            Logger logger
+    ) {
+        if (!cfg.contains(path)) {
+            return defaultValue;
+        }
+        Object rawObj = cfg.get(path);
+        if (rawObj == null) {
+            return defaultValue;
+        }
+        Double parsed = parseDouble(rawObj);
+        if (parsed == null || !Double.isFinite(parsed)) {
+            logger.warning(path + " 配置 '" + rawObj + "' 不是有效数字，已回退为默认值 " + defaultValue + "。");
+            return defaultValue;
+        }
+        if (parsed < 0.0) {
+            logger.warning(path + " 配置值 " + parsed + " 小于 0，已钳制为 0.0。");
+            return 0.0;
+        }
+        return parsed;
     }
 
     private static List<SoundPoolEntry> loadPool(FileConfiguration cfg, Logger logger) {
@@ -453,6 +501,18 @@ public final class DeathSoundConfig {
 
     public boolean stopOnRespawn() {
         return stopOnRespawn;
+    }
+
+    public double danceDurationSeconds() {
+        return danceDurationSeconds;
+    }
+
+    public double danceRadius() {
+        return danceRadius;
+    }
+
+    public boolean danceInvulnerable() {
+        return danceInvulnerable;
     }
 
     public String resourcePackUrl() {
