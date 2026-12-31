@@ -4,3 +4,6 @@ build/
 *.iml
 agy-build.log
 *.zip
+
+# 本地音效文件不入公开仓库
+resourcepack/assets/deathsound/sounds/**/*.ogg
