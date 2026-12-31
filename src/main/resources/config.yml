@@ -35,7 +35,7 @@ fallback-sound: "BLOCK_BELL_USE"
 # 音效声道类别（MASTER / PLAYERS / RECORDS / MUSIC / BLOCKS / AMBIENT 等）
 sound-category: "MASTER"
 
-# 听众半径（单位：格，同世界；死者本人始终能听到，周围此半径内玩家按距离衰减听到）
+# 听众半径（单位：格，同世界；死者本人始终以非定位方式完整听到，周围此半径内玩家按距离衰减听到）
 # 设为 0 表示仅死者本人能听到
 radius: 32.0
 

@@ -1,5 +1,6 @@
 package dev.deathsound;
 
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
 import org.bukkit.Sound;
@@ -136,8 +137,10 @@ public final class DeathSoundListener implements Listener {
 
         Location deathLocation = victim.getLocation();
         World world = deathLocation.getWorld();
+        UUID victimId = victim.getUniqueId();
 
-        // Always play to the victim at distance 0 (base volume).
+        // Always play to the victim at distance 0 (base volume) using non-positional playback
+        // so death/respawn entity lifecycle does not interrupt the sound.
         float victimVolume = AttenuationCalculator.calculateVolume(
                 0.0,
                 config.radius(),
@@ -146,16 +149,22 @@ public final class DeathSoundListener implements Listener {
                 config.attenuationEnabled()
         );
         if (victimVolume > 0.0f) {
-            playForListener(victim, config, matchedSoundKey, victimVolume);
+            playForListener(
+                    victim,
+                    config,
+                    matchedSoundKey,
+                    victimVolume,
+                    PlaybackMode.forDeathListener(victimId, victimId)
+            );
         }
 
         if (world == null || config.radius() <= 0.0) {
             return;
         }
 
-        UUID victimId = victim.getUniqueId();
         for (Player nearby : world.getPlayers()) {
-            if (nearby.getUniqueId().equals(victimId)) {
+            UUID nearbyId = nearby.getUniqueId();
+            if (nearbyId.equals(victimId)) {
                 continue;
             }
             double distance = nearby.getLocation().distance(deathLocation);
@@ -167,7 +176,13 @@ public final class DeathSoundListener implements Listener {
                     config.attenuationEnabled()
             );
             if (volume > 0.0f) {
-                playForListener(nearby, config, matchedSoundKey, volume);
+                playForListener(
+                        nearby,
+                        config,
+                        matchedSoundKey,
+                        volume,
+                        PlaybackMode.forDeathListener(victimId, nearbyId)
+                );
             }
         }
     }
@@ -197,7 +212,7 @@ public final class DeathSoundListener implements Listener {
         if (volume <= 0.0f) {
             return new PlayOutcome(PlayMode.SILENT_ZERO_VOLUME, "");
         }
-        return playForListener(target, config, config.defaultSound(), volume);
+        return playForListener(target, config, config.defaultSound(), volume, PlaybackMode.forTest());
     }
 
     public void clearRuntimeState() {
@@ -210,23 +225,44 @@ public final class DeathSoundListener implements Listener {
             Player listener,
             DeathSoundConfig config,
             String customSoundKey,
-            float volume
+            float volume,
+            PlaybackMode playbackMode
     ) {
         SoundCategory category = config.soundCategory();
         float pitch = config.pitch();
+        boolean nonPositional = playbackMode.isNonPositional();
 
         if (resourcePackTracker.hasResourcePack(listener.getUniqueId())) {
             if (customSoundKey != null && !customSoundKey.isBlank()) {
-                listener.playSound(listener, customSoundKey, category, volume, pitch);
-                activeSounds.put(listener.getUniqueId(), ActiveSound.custom(customSoundKey, category));
-                return new PlayOutcome(PlayMode.CUSTOM, customSoundKey);
+                String trimmedKey = customSoundKey.trim();
+                if (nonPositional) {
+                    Optional<Key> adventureKey = PlaybackMode.parseSoundKey(trimmedKey, plugin.getLogger());
+                    if (adventureKey.isEmpty()) {
+                        return new PlayOutcome(PlayMode.SILENT_NO_SOUND, "");
+                    }
+                    listener.playSound(
+                            net.kyori.adventure.sound.Sound.sound(adventureKey.get(), category, volume, pitch),
+                            net.kyori.adventure.sound.Sound.Emitter.self()
+                    );
+                } else {
+                    listener.playSound(listener, trimmedKey, category, volume, pitch);
+                }
+                activeSounds.put(listener.getUniqueId(), ActiveSound.custom(trimmedKey, category));
+                return new PlayOutcome(PlayMode.CUSTOM, trimmedKey);
             }
             return new PlayOutcome(PlayMode.SILENT_NO_SOUND, "");
         }
 
         Sound fallback = config.fallbackSound();
         if (fallback != null) {
-            listener.playSound(listener, fallback, category, volume, pitch);
+            if (nonPositional) {
+                listener.playSound(
+                        net.kyori.adventure.sound.Sound.sound(fallback, category, volume, pitch),
+                        net.kyori.adventure.sound.Sound.Emitter.self()
+                );
+            } else {
+                listener.playSound(listener, fallback, category, volume, pitch);
+            }
             activeSounds.put(listener.getUniqueId(), ActiveSound.vanilla(fallback, category));
             return new PlayOutcome(PlayMode.FALLBACK, config.fallbackSoundLabel());
         }

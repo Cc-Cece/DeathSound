@@ -27,3 +27,11 @@
 - 冷却顺序：先判冷却再掷概率？实现需明确：概率未命中不应消耗冷却（否则低概率+冷却叠加）。故先匹配规则/掷概率决定播不播，决定播才占冷却。
 - 纯逻辑类可测：注入随机数（double roll / RandomGenerator），单元测试覆盖 chance 边界、权重分布选择、规则优先、pool 回退。
 - 版本升 1.1.0，README/config 中文注释同步。
+
+## 追加（1.1.1 死者非定位播放修复）
+- 问题与原因：此前 `DeathSoundListener.playForListener` 对所有听众统一使用 `listener.playSound(listener, ...)` 实体绑定播放，死者实体在死亡/复活后声音被客户端中断（仅听约 1 秒），旁观者则能完整听完。
+- 死者本人：改为 Adventure API 非定位播放（`Sound.sound(..., category, volume, pitch)` + `Sound.Emitter.self()`），完整播完且不受复活传送/实体重建影响；自定义音效键由 `net.kyori.adventure.key.Key` 解析，解析失败时捕获异常、记录警告并返回 `SILENT_NO_SOUND`（不向事件抛异常）；原版兜底 `Sound` 直接作为 Adventure `Sound.Type` 同方式非定位播放。
+- 周围玩家：保持原有行为，按与死亡点距离通过 `AttenuationCalculator` 计算线性衰减音量并在听众自身实体播放（不改为死亡点坐标播放，避免客户端默认 16 格 `attenuation_distance` 导致 17~32 格听不到且双重衰减）。
+- `/ds test` 试播：同步改为非定位 `Sound.Emitter.self()` 播放，模拟死者完整播放效果。
+- `stop-on-respawn`：`activeSounds` 记录与复活时 `stopSound(key/category)` 逻辑保持不变，开启复活停播时仍可停掉死者的非定位声音。
+- 纯逻辑测试与版本：抽离 `PlaybackMode` 纯逻辑判定（死者=非定位、周围=定位衰减、test=非定位）与自定义音效键解析并在 `DeathSoundLogicTest` 补充断言覆盖；版本升至 `1.1.1`，同步更新 README 与 config.yml 注释。

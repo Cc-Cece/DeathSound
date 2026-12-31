@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "dev.deathsound"
-version = "1.1.0"
+version = "1.1.1"
 
 repositories {
     mavenCentral()
@@ -27,7 +27,7 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 val runDeathSoundLogicTests = tasks.register<JavaExec>("runDeathSoundLogicTests") {
-    description = "Runs unit tests for attenuation, cooldown, rule matching, chance/pool selection, config parsing, and resource pack tracking."
+    description = "Runs unit tests for attenuation, cooldown, rule matching, chance/pool selection, playback mode routing, config parsing, and resource pack tracking."
     group = "verification"
     dependsOn(tasks.testClasses)
     classpath = sourceSets.test.get().runtimeClasspath

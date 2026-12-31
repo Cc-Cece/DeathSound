@@ -1,5 +1,6 @@
 package dev.deathsound;
 
+import net.kyori.adventure.key.Key;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.event.player.PlayerResourcePackStatusEvent;
 
@@ -37,6 +38,7 @@ public final class DeathSoundLogicTest {
         testRulePrioritySkipsChanceAndPool();
         testCooldownWithChanceOrdering();
         testConfigLoadingChanceAndPool();
+        testPlaybackModeRoutingAndKeyParsing();
         System.out.println("All DeathSound logic tests passed!");
     }
 
@@ -579,6 +581,57 @@ public final class DeathSoundLogicTest {
                 ).orElse(""),
                 "all-invalid pool must fall back to default-sound"
         );
+    }
+
+    private static void testPlaybackModeRoutingAndKeyParsing() {
+        UUID victimId = UUID.randomUUID();
+        UUID nearbyId = UUID.randomUUID();
+
+        // Victim hears non-positional audio so death/respawn does not interrupt playback
+        PlaybackMode victimMode = PlaybackMode.forDeathListener(victimId, victimId);
+        assert victimMode == PlaybackMode.NON_POSITIONAL : "Victim must use NON_POSITIONAL playback";
+        assert victimMode.isNonPositional() : "Victim playback mode must report non-positional";
+
+        // Nearby listeners keep positional entity-bound attenuated playback
+        PlaybackMode nearbyMode = PlaybackMode.forDeathListener(victimId, nearbyId);
+        assert nearbyMode == PlaybackMode.POSITIONAL_ATTENUATED : "Nearby listener must use POSITIONAL_ATTENUATED playback";
+        assert !nearbyMode.isNonPositional() : "Nearby playback mode must report positional";
+
+        // /ds test uses non-positional playback to simulate victim full playback
+        PlaybackMode testMode = PlaybackMode.forTest();
+        assert testMode == PlaybackMode.NON_POSITIONAL : "/ds test must use NON_POSITIONAL playback";
+        assert testMode.isNonPositional() : "/ds test playback mode must report non-positional";
+
+        // Valid custom Adventure Key parsing
+        WarningCapture validCapture = new WarningCapture();
+        Optional<Key> defaultKey = PlaybackMode.parseSoundKey("deathsound:death.default", validCapture.logger);
+        assert defaultKey.isPresent() : "Valid namespaced sound key should parse";
+        assertEquals("deathsound", defaultKey.get().namespace(), "Parsed namespace");
+        assertEquals("death.default", defaultKey.get().value(), "Parsed value");
+
+        Optional<Key> trimmedKey = PlaybackMode.parseSoundKey("  deathsound:death.fall  ", validCapture.logger);
+        assert trimmedKey.isPresent() : "Whitespace-padded sound key should parse";
+        assertEquals("deathsound:death.fall", trimmedKey.get().asString(), "Trimmed key string");
+
+        Optional<Key> unnamespacedKey = PlaybackMode.parseSoundKey("block.bell.use", validCapture.logger);
+        assert unnamespacedKey.isPresent() : "Unnamespaced key should default to minecraft namespace";
+        assertEquals("minecraft", unnamespacedKey.get().namespace(), "Default namespace");
+        assert validCapture.warnings.isEmpty() : "Valid keys should not emit warnings: " + validCapture.warnings;
+
+        // Blank / null keys return empty without throwing or warning
+        assert PlaybackMode.parseSoundKey(null, validCapture.logger).isEmpty() : "Null key -> empty";
+        assert PlaybackMode.parseSoundKey("", validCapture.logger).isEmpty() : "Empty key -> empty";
+        assert PlaybackMode.parseSoundKey("   ", validCapture.logger).isEmpty() : "Blank key -> empty";
+        assert validCapture.warnings.isEmpty() : "Blank/null keys should not emit parse-error warnings";
+
+        // Malformed keys return empty and emit warning without throwing
+        WarningCapture invalidCapture = new WarningCapture();
+        assert PlaybackMode.parseSoundKey("DeathSound:Invalid Upper", invalidCapture.logger).isEmpty()
+                : "Uppercase/space sound key must fail gracefully";
+        assert PlaybackMode.parseSoundKey("a:b:c", invalidCapture.logger).isEmpty()
+                : "Multi-colon sound key must fail gracefully";
+        assert invalidCapture.warnings.size() == 2
+                : "Expected 2 warnings for 2 malformed keys, got " + invalidCapture.warnings.size();
     }
 
     private static YamlConfiguration loadBundledConfig() {

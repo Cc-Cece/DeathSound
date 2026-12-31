@@ -107,7 +107,7 @@ public final class DeathSoundCommand implements CommandExecutor, TabCompleter {
                     NamedTextColor.YELLOW
             ));
             case SILENT_NO_SOUND -> sender.sendMessage(Component.text(
-                    "默认音效键为空，未播放声音。" + disabledNote,
+                    "默认音效键为空或格式无效，未播放声音。" + disabledNote,
                     NamedTextColor.YELLOW
             ));
             case SILENT_ZERO_VOLUME -> sender.sendMessage(Component.text(
