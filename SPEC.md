@@ -1,0 +1,21 @@
+# DeathSound 规格（用户 2026-12-31 定版）
+
+玩家死亡时自动播放一段音乐/音效，死者及周围玩家都能听到。
+
+## 行为（第一版）
+- 监听全部玩家死亡（PlayerDeathEvent），播放默认音效。
+- 听众：死者本人 + 死亡点半径内（默认 32 格，同世界）玩家；音量随距离衰减（线性，边缘接近 0 但可配置最小音量）。
+- 同一玩家冷却默认 10 秒（冷却内再次死亡不播）。
+- 复活停播可配置，默认不停播（播完为止）；开启后玩家复活时对该玩家 stopSound。
+- 音效文件后补：第一版默认音效为自定义音效键 deathsound:death.default（资源包提供），无资源包时原版兜底音效（默认 BLOCK_BELL_USE，可配置，空=不兜底）。如何判断玩家有无资源包：用 PlayerResourcePackStatusEvent 记录状态；未接受/拒绝/失败的玩家播兜底。死者同理。
+- 资源包下发：插件可配置资源包 URL + SHA1 + 是否强制（required），玩家进服（PlayerJoinEvent）时 setResourcePack 下发；URL 为空则不下发。NeoL 部署时强制开启（URL 待音效包就绪后填，第一版先不下发、只播兜底）。
+- 死因规则预留：config.yml 中 rules 列表（cause 匹配 EntityDamageEvent.DamageCause 名、killer-type 可选、sound 音效键、priority），第一版实现匹配逻辑（特定规则 > 默认），默认配置只给注释示例、不启用任何规则。后续用户给规则直接填配置。
+- 服务器指定：默认音效、半径、音量、衰减、冷却、复活停播、兜底、资源包、启用开关全部 config.yml 可配置，中文注释。命令 /ds reload（OP）、/ds test [玩家]（OP，给自己或指定玩家试播默认音效）。
+
+## 工程
+- Paper 26.3 API（paper-api 26.3.build.+），Java 25，Gradle，参考 ~/workspace/villager-greeting/build.gradle.kts（复制结构，改 group=dev.deathsound、version=1.0.0、测试任务名）。
+- plugin.yml api-version '26.1'，中文描述，命令 ds，权限 deathsound.admin 默认 OP。
+- 纯逻辑抽可测类：距离衰减音量计算、冷却判定、规则匹配（cause/killer/priority）。写单元测试 main 类挂 gradle check（参考 VillagerGreeting 的 JavaExec 测试任务，-ea 断言）。
+- README 中文：玩法、配置表、资源包说明（音效键 deathsound:death.default，文件放 assets/deathsound/sounds/death/default.ogg，sounds.json 示例）、构建命令。
+- resourcepack/ 目录：pack.mcmeta（26.3 对应 pack_format 查证后写，不确定注明）、assets/deathsound/sounds.json 定义 death.default（占位，ogg 文件后补，README 注明）。
+- 不要提交任何密钥/令牌。构建 JAVA_HOME=~/workspace/tools/jdk-25.0.5.1+2 ./gradlew check jar 必须全绿；Gradle 守护进程若异常可用 JDK25 javac 直编 paper-api 兜底（参考 VillagerGreeting 构建说明），但先试 gradle。

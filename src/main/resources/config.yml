@@ -1,0 +1,71 @@
+# DeathSound 配置文件
+# 玩家死亡时自动播放自定义音效/音乐，死者本人与周围半径内的玩家都能听到。
+
+# 是否启用死亡自动播放（true 开启 / false 关闭；关闭后仍可使用 /ds test 试播）
+enabled: true
+
+# 默认自定义死亡音效键（由配套资源包 sounds.json 提供）
+default-sound: "deathsound:death.default"
+
+# 无资源包（未接受、拒绝、下载失败或未下发资源包）时的原版兜底音效
+# 支持枚举名（如 BLOCK_BELL_USE）或命名空间键（如 minecraft:block.bell.use）
+# 留空 "" 表示不兜底（无资源包玩家听不到声音）
+fallback-sound: "BLOCK_BELL_USE"
+
+# 音效声道类别（MASTER / PLAYERS / RECORDS / MUSIC / BLOCKS / AMBIENT 等）
+sound-category: "MASTER"
+
+# 听众半径（单位：格，同世界；死者本人始终能听到，周围此半径内玩家按距离衰减听到）
+# 设为 0 表示仅死者本人能听到
+radius: 32.0
+
+# 基础音量（距离死亡点 0 格时的播放音量，通常 0.0 ~ 1.0）
+volume: 1.0
+
+# 音调（Minecraft 范围 0.5 ~ 2.0，默认 1.0 原速原调）
+pitch: 1.0
+
+# 距离衰减设置（线性衰减：从 0 格的 volume 线性递减至 radius 边缘的 min-volume）
+attenuation:
+  # 是否开启距离线性衰减（true 开启 / false 半径内等音量）
+  enabled: true
+  # 到达 radius 边缘时的最小音量（接近 0 但可配置；设为 0.0 表示边缘完全静默）
+  min-volume: 0.05
+
+# 同一玩家触发冷却（单位：秒，冷却内再次死亡不播放；设为 0 关闭冷却）
+cooldown-seconds: 10.0
+
+# 玩家复活时是否停止正在播放的死亡音效（默认 false 不停播，播完为止；设为 true 复活即停播）
+stop-on-respawn: false
+
+# 配套资源包自动下发设置（玩家进服时下发）
+resource-pack:
+  # 资源包直链 URL（留空 "" 则不下发，第一版暂不下发、默认播放原版兜底音效）
+  url: ""
+  # 资源包 zip 的 40 位十六进制 SHA-1 校验值（可选，建议填写以避免客户端缓存旧包）
+  sha1: ""
+  # 是否强制要求玩家接受资源包（NeoL 正式部署且填好 URL 后设为 true）
+  required: false
+  # 弹出资源包确认窗口时显示的提示文本
+  prompt: "本服务器启用了 DeathSound 死亡音效资源包，请接受以获得完整音效体验。"
+
+# 死因规则预留（特定规则优先于 default-sound；第一版默认不启用任何规则）
+# 匹配优先级：priority 数值越大越优先 > 条件更具体（同时限定 cause 与 killer-type）> 列表靠前
+# 字段说明：
+#   cause:       EntityDamageEvent.DamageCause 名称（如 FALL、LAVA、VOID、ENTITY_ATTACK、PROJECTILE），省略或 "*" 表示任意死因
+#   killer-type: 击杀者 EntityType 名称（如 PLAYER、CREEPER、ZOMBIE、SKELETON、WITHER），可选，省略或 "*" 表示不限
+#   sound:       命中时播放的音效键（如 "deathsound:death.fall"）
+#   priority:    整数优先级，默认 0，越大越优先
+rules: []
+# rules 示例（需要时删除上方 `rules: []` 并取消下方注释）：
+# rules:
+#   - cause: FALL
+#     sound: "deathsound:death.fall"
+#     priority: 10
+#   - cause: ENTITY_ATTACK
+#     killer-type: PLAYER
+#     sound: "deathsound:death.pvp"
+#     priority: 20
+#   - killer-type: CREEPER
+#     sound: "deathsound:death.creeper"
+#     priority: 15

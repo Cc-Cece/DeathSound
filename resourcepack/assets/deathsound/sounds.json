@@ -1,0 +1,11 @@
+{
+  "death.default": {
+    "subtitle": "subtitle.deathsound.death.default",
+    "sounds": [
+      {
+        "name": "deathsound:death/default",
+        "stream": true
+      }
+    ]
+  }
+}

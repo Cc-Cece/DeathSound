@@ -1,0 +1,124 @@
+# DeathSound 死亡音效插件
+
+基于 Paper 26.3 的服务端插件：当玩家死亡时自动播放一段自定义音乐或音效，死者本人与死亡点半径内的其他玩家都能听到。
+
+## 玩法与特性
+
+- **全员触发**：监听全部玩家死亡（`PlayerDeathEvent`），自动播放死亡音效。
+- **范围与线性衰减**：听众为「死者本人 + 同世界死亡点半径内（默认 `32` 格）玩家」；音量随距离线性衰减至边缘最小音量（默认 `0.05`，可配置关闭衰减或调为 `0`）。
+- **冷却防刷**：同一玩家死亡触发默认 `10` 秒冷却，冷却内再次死亡不重复播放。
+- **复活停播可选**：默认复活不停播（播完为止）；开启 `stop-on-respawn: true` 后玩家复活时自动对该玩家 `stopSound`。
+- **资源包状态识别与原版兜底**：
+  - 默认播放自定义音效键 `deathsound:death.default`（由配套资源包提供）。
+  - 通过 `PlayerResourcePackStatusEvent` 记录每位玩家是否成功加载资源包（`SUCCESSFULLY_LOADED`）。
+  - 未接受、拒绝、下载失败、加载失败或服务器暂未下发资源包的玩家（含死者本人），自动播放原版兜底音效（默认 `BLOCK_BELL_USE`；留空 `""` 则不兜底）。
+- **资源包自动下发**：支持在 `config.yml` 配置资源包 `url`、`sha1`、`required` 与提示文案，玩家进服时自动下发；`url` 留空时不下发（第一版默认留空、仅播兜底）。
+- **死因规则预留**：支持在 `config.yml` 的 `rules` 列表中按 `cause`（`DamageCause`）、`killer-type`（`EntityType`）与 `priority` 匹配专属音效，特定规则优先于默认音效。第一版默认不启用任何规则，仅提供注释示例。
+
+## 命令与权限
+
+| 命令 | 说明 | 权限 | 默认 |
+| --- | --- | --- | --- |
+| `/ds reload` | 重新加载 `config.yml` | `deathsound.admin` | OP |
+| `/ds test [玩家]` | 给自己或指定在线玩家试播默认音效（无资源包时播兜底音效） | `deathsound.admin` | OP |
+
+命令别名：`/deathsound`。
+
+## 配置说明（`config.yml`）
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 插件总开关（关闭后不响应死亡事件，仍可用 `/ds test` 试播） |
+| `default-sound` | `"deathsound:death.default"` | 默认自定义音效键 |
+| `fallback-sound` | `"BLOCK_BELL_USE"` | 无资源包时的原版兜底音效（支持枚举名如 `BLOCK_BELL_USE` 或命名空间键如 `minecraft:block.bell.use`，留空 `""` 不兜底） |
+| `sound-category` | `"MASTER"` | 声道类别（`MASTER` / `PLAYERS` / `RECORDS` / `MUSIC` 等） |
+| `radius` | `32.0` | 听众半径（格，同世界；`0` 表示仅死者本人可听） |
+| `volume` | `1.0` | 基础音量（0 格处音量） |
+| `pitch` | `1.0` | 音调（`0.5` ~ `2.0`） |
+| `attenuation.enabled` | `true` | 是否开启距离线性衰减 |
+| `attenuation.min-volume` | `0.05` | 半径边缘的最小音量（线性衰减下限） |
+| `cooldown-seconds` | `10.0` | 同一玩家触发冷却（秒，`0` 为关闭） |
+| `stop-on-respawn` | `false` | 玩家复活时是否停止播放（`false` 播完为止，`true` 复活停播） |
+| `resource-pack.url` | `""` | 配套资源包直链 URL（为空不下发） |
+| `resource-pack.sha1` | `""` | 资源包 zip 的 40 位十六进制 SHA-1（可选，推荐填写） |
+| `resource-pack.required` | `false` | 是否强制要求接受资源包（NeoL 正式下发时设为 `true`） |
+| `resource-pack.prompt` | 中文提示语 | 客户端资源包确认弹窗提示文字 |
+| `rules` | `[]` | 死因规则列表，每项支持 `cause`、`killer-type`、`sound`、`priority` |
+
+### 死因规则配置示例
+
+```yaml
+rules:
+  - cause: FALL
+    sound: "deathsound:death.fall"
+    priority: 10
+  - cause: ENTITY_ATTACK
+    killer-type: PLAYER
+    sound: "deathsound:death.pvp"
+    priority: 20
+  - killer-type: CREEPER
+    sound: "deathsound:death.creeper"
+    priority: 15
+```
+
+匹配顺序：`priority` 越大越优先 → 条件更具体（同时限定 `cause` 与 `killer-type` > 单条件 > 通配） → 列表靠前；均不命中则使用 `default-sound`。
+
+## 资源包说明（`resourcepack/`）
+
+`resourcepack/` 目录为配套资源包占位结构（**第一版暂不含 `.ogg` 音频文件，后续补齐音频后打包分发**）：
+
+```text
+resourcepack/
+├── pack.mcmeta
+└── assets/
+    └── deathsound/
+        ├── sounds.json
+        └── sounds/
+            └── death/
+                └── default.ogg   <-- 待后补的 OGG Vorbis 音频文件
+```
+
+- **音效键**：`deathsound:death.default`
+- **音频路径**：将转换好的 `.ogg`（Ogg Vorbis，推荐单声道/立体声 44.1kHz）放置为 `resourcepack/assets/deathsound/sounds/death/default.ogg`。
+- **`sounds.json` 示例**（已内置于 `resourcepack/assets/deathsound/sounds.json`）：
+
+```json
+{
+  "death.default": {
+    "subtitle": "subtitle.deathsound.death.default",
+    "sounds": [
+      {
+        "name": "deathsound:death/default",
+        "stream": true
+      }
+    ]
+  }
+}
+```
+
+> 注：`pack.mcmeta` 当前按 Minecraft Java 26.3 资源包格式填写为 `pack_format: 97`、`min_format: [97, 0]`、`max_format: [97, 1]`；若实际客户端小版本格式号有变动，请按目标客户端提示调整 `max_format`。
+
+### 打包与下发步骤（补齐 `.ogg` 后）
+
+1. 将音频文件放入 `resourcepack/assets/deathsound/sounds/death/default.ogg`。
+2. 在 `resourcepack/` 目录内打包（确保 `pack.mcmeta` 在 zip 根目录）：
+   ```bash
+   cd resourcepack && zip -r ../DeathSound-ResourcePack.zip pack.mcmeta assets
+   ```
+3. 计算 SHA-1：
+   ```bash
+   sha1sum DeathSound-ResourcePack.zip
+   ```
+4. 将直链 URL 与 40 位 SHA-1 填入服务器 `plugins/DeathSound/config.yml` 的 `resource-pack` 项（需要强制时将 `required` 设为 `true`），执行 `/ds reload`。
+
+## 构建与测试
+
+需要 Java 25（Paper 26.3 要求）与仓库自带的 Gradle Wrapper：
+
+```bash
+JAVA_HOME=~/workspace/tools/jdk-25.0.5.1+2 ./gradlew check jar
+```
+
+- `check` 会运行 `runDeathSoundLogicTests`（使用 `-ea` 执行距离衰减、冷却、死因规则匹配与资源包状态追踪单元测试）。
+- 构建产物位于 `build/libs/DeathSound-1.0.0.jar`，复制到 Paper 26.3 服务器的 `plugins/` 目录即可。
+- 若容器或双栈网络环境下 Gradle 守护进程回环连接失败，可附带 `GRADLE_OPTS="-Djava.net.preferIPv4Stack=true"` 或 `--no-daemon` 重试；若守护进程仍异常，也可直接使用 JDK 25 `javac` 挂载本地缓存的 `paper-api-26.3*.jar` 编译源码兜底。

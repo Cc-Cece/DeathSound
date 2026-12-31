@@ -1,0 +1,8 @@
+{
+  "pack": {
+    "pack_format": 97,
+    "min_format": [97, 0],
+    "max_format": [97, 1],
+    "description": "DeathSound 玩家死亡自定义音效资源包（占位）"
+  }
+}

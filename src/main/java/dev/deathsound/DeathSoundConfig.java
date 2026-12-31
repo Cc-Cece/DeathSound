@@ -1,0 +1,355 @@
+package dev.deathsound;
+
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
+import org.bukkit.Sound;
+import org.bukkit.SoundCategory;
+import org.bukkit.configuration.file.FileConfiguration;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.logging.Logger;
+
+/**
+ * Strongly typed configuration model loaded from {@code config.yml}.
+ */
+public final class DeathSoundConfig {
+
+    public static final String DEFAULT_SOUND_KEY = "deathsound:death.default";
+    public static final String DEFAULT_FALLBACK_SOUND = "BLOCK_BELL_USE";
+    public static final String DEFAULT_PROMPT = "本服务器启用了 DeathSound 死亡音效资源包，请接受以获得完整音效体验。";
+
+    private final boolean enabled;
+    private final String defaultSound;
+    private final String fallbackSoundRaw;
+    private final Sound fallbackSound;
+    private final String fallbackSoundLabel;
+    private final SoundCategory soundCategory;
+    private final double radius;
+    private final float volume;
+    private final float pitch;
+    private final boolean attenuationEnabled;
+    private final float minVolume;
+    private final double cooldownSeconds;
+    private final long cooldownMs;
+    private final boolean stopOnRespawn;
+    private final String resourcePackUrl;
+    private final byte[] resourcePackSha1;
+    private final UUID resourcePackUuid;
+    private final boolean resourcePackRequired;
+    private final String resourcePackPrompt;
+    private final List<DeathRule> rules;
+
+    private DeathSoundConfig(
+            boolean enabled,
+            String defaultSound,
+            String fallbackSoundRaw,
+            Sound fallbackSound,
+            String fallbackSoundLabel,
+            SoundCategory soundCategory,
+            double radius,
+            float volume,
+            float pitch,
+            boolean attenuationEnabled,
+            float minVolume,
+            double cooldownSeconds,
+            boolean stopOnRespawn,
+            String resourcePackUrl,
+            byte[] resourcePackSha1,
+            UUID resourcePackUuid,
+            boolean resourcePackRequired,
+            String resourcePackPrompt,
+            List<DeathRule> rules
+    ) {
+        this.enabled = enabled;
+        this.defaultSound = defaultSound;
+        this.fallbackSoundRaw = fallbackSoundRaw;
+        this.fallbackSound = fallbackSound;
+        this.fallbackSoundLabel = fallbackSoundLabel;
+        this.soundCategory = soundCategory;
+        this.radius = radius;
+        this.volume = volume;
+        this.pitch = pitch;
+        this.attenuationEnabled = attenuationEnabled;
+        this.minVolume = minVolume;
+        this.cooldownSeconds = cooldownSeconds;
+        this.cooldownMs = Math.max(0L, Math.round(cooldownSeconds * 1000.0));
+        this.stopOnRespawn = stopOnRespawn;
+        this.resourcePackUrl = resourcePackUrl;
+        this.resourcePackSha1 = resourcePackSha1;
+        this.resourcePackUuid = resourcePackUuid;
+        this.resourcePackRequired = resourcePackRequired;
+        this.resourcePackPrompt = resourcePackPrompt;
+        this.rules = Collections.unmodifiableList(rules);
+    }
+
+    public static DeathSoundConfig load(FileConfiguration cfg, Logger logger) {
+        boolean enabled = cfg.getBoolean("enabled", true);
+
+        String defaultSound = cfg.getString("default-sound", DEFAULT_SOUND_KEY);
+        if (defaultSound == null || defaultSound.isBlank()) {
+            defaultSound = DEFAULT_SOUND_KEY;
+        } else {
+            defaultSound = defaultSound.trim();
+        }
+
+        String fallbackRaw = cfg.getString("fallback-sound", DEFAULT_FALLBACK_SOUND);
+        fallbackRaw = fallbackRaw == null ? "" : fallbackRaw.trim();
+        Sound fallbackSound = resolveVanillaSound(fallbackRaw, logger);
+        String fallbackSoundLabel = resolveVanillaSoundLabel(fallbackSound, fallbackRaw);
+
+        SoundCategory soundCategory = resolveSoundCategory(cfg.getString("sound-category", "MASTER"), logger);
+
+        double radius = Math.max(0.0, cfg.getDouble("radius", 32.0));
+        float volume = (float) Math.max(0.0, cfg.getDouble("volume", 1.0));
+        float pitch = (float) Math.max(0.5, Math.min(2.0, cfg.getDouble("pitch", 1.0)));
+
+        boolean attenuationEnabled = cfg.getBoolean("attenuation.enabled", true);
+        float minVolume = (float) Math.max(0.0, Math.min(volume, cfg.getDouble("attenuation.min-volume", 0.05)));
+
+        double cooldownSeconds = Math.max(0.0, cfg.getDouble("cooldown-seconds", 10.0));
+        boolean stopOnRespawn = cfg.getBoolean("stop-on-respawn", false);
+
+        String rpUrl = cfg.getString("resource-pack.url", "");
+        rpUrl = rpUrl == null ? "" : rpUrl.trim();
+        UUID rpUuid = ResourcePackTracker.packUuidForUrl(rpUrl);
+
+        String rpSha1Raw = cfg.getString("resource-pack.sha1", "");
+        byte[] rpSha1 = null;
+        if (rpSha1Raw != null && !rpSha1Raw.isBlank()) {
+            try {
+                rpSha1 = ResourcePackTracker.parseSha1Hex(rpSha1Raw);
+            } catch (IllegalArgumentException ex) {
+                logger.warning("resource-pack.sha1 配置无效，将忽略 SHA-1 校验: " + ex.getMessage());
+            }
+        }
+
+        boolean rpRequired = cfg.getBoolean("resource-pack.required", false);
+        String rpPrompt = cfg.getString("resource-pack.prompt", DEFAULT_PROMPT);
+        rpPrompt = rpPrompt == null ? "" : rpPrompt.trim();
+
+        List<DeathRule> rules = loadRules(cfg, logger);
+
+        return new DeathSoundConfig(
+                enabled,
+                defaultSound,
+                fallbackRaw,
+                fallbackSound,
+                fallbackSoundLabel,
+                soundCategory,
+                radius,
+                volume,
+                pitch,
+                attenuationEnabled,
+                minVolume,
+                cooldownSeconds,
+                stopOnRespawn,
+                rpUrl,
+                rpSha1,
+                rpUuid,
+                rpRequired,
+                rpPrompt,
+                rules
+        );
+    }
+
+    private static List<DeathRule> loadRules(FileConfiguration cfg, Logger logger) {
+        List<Map<?, ?>> rawList = cfg.getMapList("rules");
+        if (rawList.isEmpty()) {
+            return List.of();
+        }
+        List<DeathRule> parsed = new ArrayList<>(rawList.size());
+        int index = 0;
+        for (Map<?, ?> map : rawList) {
+            index++;
+            String cause = readString(map, "cause");
+            String killerType = readString(map, "killer-type");
+            String sound = readString(map, "sound");
+            int priority = readInt(map, "priority", 0);
+
+            if (sound == null || sound.isBlank()) {
+                logger.warning("rules 第 " + index + " 条规则缺少有效 sound 字段，已忽略。");
+                continue;
+            }
+            parsed.add(DeathRule.of(cause, killerType, sound, priority));
+        }
+        return parsed;
+    }
+
+    private static String readString(Map<?, ?> map, String key) {
+        Object value = map.get(key);
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private static int readInt(Map<?, ?> map, String key, int defaultValue) {
+        Object value = map.get(key);
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        if (value != null) {
+            try {
+                return Integer.parseInt(String.valueOf(value).trim());
+            } catch (NumberFormatException ignored) {
+                return defaultValue;
+            }
+        }
+        return defaultValue;
+    }
+
+    private static SoundCategory resolveSoundCategory(String raw, Logger logger) {
+        if (raw == null || raw.isBlank()) {
+            return SoundCategory.MASTER;
+        }
+        try {
+            return SoundCategory.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            logger.warning("无效的 sound-category '" + raw + "'，已回退为 MASTER。");
+            return SoundCategory.MASTER;
+        }
+    }
+
+    private static Sound resolveVanillaSound(String raw, Logger logger) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        Registry<Sound> soundRegistry = RegistryAccess.registryAccess().getRegistry(RegistryKey.SOUND_EVENT);
+
+        // 1. Try direct NamespacedKey lookup (e.g. "block.bell.use" or "minecraft:block.bell.use")
+        NamespacedKey directKey = NamespacedKey.fromString(raw.toLowerCase(Locale.ROOT));
+        if (directKey != null) {
+            Sound found = soundRegistry.get(directKey);
+            if (found != null) {
+                return found;
+            }
+        }
+
+        // 2. Try Bukkit Sound constant name (e.g. "BLOCK_BELL_USE", "BLOCK_NOTE_BLOCK_BASS")
+        if (!raw.contains(":") && !raw.contains(".")) {
+            String fieldName = raw.toUpperCase(Locale.ROOT);
+            try {
+                Field field = Sound.class.getField(fieldName);
+                if (Modifier.isStatic(field.getModifiers()) && Sound.class.isAssignableFrom(field.getType())) {
+                    Object value = field.get(null);
+                    if (value instanceof Sound sound) {
+                        return sound;
+                    }
+                }
+            } catch (NoSuchFieldException | IllegalAccessException ignored) {
+                // Fall through to dotted key attempt.
+            }
+
+            // 3. Fallback: convert underscores to dots and look up in registry
+            NamespacedKey dottedKey = NamespacedKey.fromString(raw.toLowerCase(Locale.ROOT).replace('_', '.'));
+            if (dottedKey != null) {
+                Sound found = soundRegistry.get(dottedKey);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+
+        logger.warning("无法识别的原版兜底音效 '" + raw + "'，无资源包玩家将不会听到兜底音效。");
+        return null;
+    }
+
+    private static String resolveVanillaSoundLabel(Sound sound, String fallbackRaw) {
+        if (sound == null) {
+            return "";
+        }
+        Registry<Sound> soundRegistry = RegistryAccess.registryAccess().getRegistry(RegistryKey.SOUND_EVENT);
+        NamespacedKey key = soundRegistry.getKey(sound);
+        return key != null ? key.asString() : fallbackRaw;
+    }
+
+    public boolean enabled() {
+        return enabled;
+    }
+
+    public String defaultSound() {
+        return defaultSound;
+    }
+
+    public String fallbackSoundRaw() {
+        return fallbackSoundRaw;
+    }
+
+    public Sound fallbackSound() {
+        return fallbackSound;
+    }
+
+    public String fallbackSoundLabel() {
+        return fallbackSoundLabel;
+    }
+
+    public SoundCategory soundCategory() {
+        return soundCategory;
+    }
+
+    public double radius() {
+        return radius;
+    }
+
+    public float volume() {
+        return volume;
+    }
+
+    public float pitch() {
+        return pitch;
+    }
+
+    public boolean attenuationEnabled() {
+        return attenuationEnabled;
+    }
+
+    public float minVolume() {
+        return minVolume;
+    }
+
+    public double cooldownSeconds() {
+        return cooldownSeconds;
+    }
+
+    public long cooldownMs() {
+        return cooldownMs;
+    }
+
+    public boolean stopOnRespawn() {
+        return stopOnRespawn;
+    }
+
+    public String resourcePackUrl() {
+        return resourcePackUrl;
+    }
+
+    public boolean hasResourcePackUrl() {
+        return !resourcePackUrl.isEmpty();
+    }
+
+    public byte[] resourcePackSha1() {
+        return resourcePackSha1 == null ? null : resourcePackSha1.clone();
+    }
+
+    public UUID resourcePackUuid() {
+        return resourcePackUuid;
+    }
+
+    public boolean resourcePackRequired() {
+        return resourcePackRequired;
+    }
+
+    public String resourcePackPrompt() {
+        return resourcePackPrompt;
+    }
+
+    public List<DeathRule> rules() {
+        return rules;
+    }
+}
